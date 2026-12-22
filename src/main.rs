@@ -39,6 +39,10 @@ enum AppEvent {
     FilesCopied(Result<Vec<String>, String>),
     /// Next frame of the video being played (`video` tells which one).
     VideoFrame { video: u64, png: PathBuf },
+    /// A page of commit history (`skip` commits in).
+    HistoryPage { root: PathBuf, skip: usize, result: Result<serde_json::Value, String> },
+    /// The files of one commit.
+    CommitFiles { root: PathBuf, hash: String, result: Result<serde_json::Value, String> },
 }
 
 /// Longest wait for a model to write a commit message.
@@ -573,6 +577,27 @@ impl Ui {
         if changed || (self.app.side_shown() && self.last_git.elapsed() >= GIT_EVERY) {
             self.refresh_git();
         }
+        if self.app.side_shown() && self.app.side.view == side::SideView::History {
+            self.load_history(&root);
+        }
+    }
+
+    /// Read what the history view asks for, off the UI thread.
+    fn load_history(&mut self, root: &Path) {
+        if let Some((root, skip)) = self.app.side.history.want(root) {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = scm::log(&root, skip, deck::history::PAGE).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(AppEvent::HistoryPage { root, skip, result });
+            });
+        }
+        if let Some((root, hash)) = self.app.side.history.want_files() {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = scm::commit_files(&root, &hash).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(AppEvent::CommitFiles { root, hash, result });
+            });
+        }
     }
 
     fn refresh_git(&mut self) {
@@ -703,6 +728,8 @@ impl Ui {
                 }
             }
             AppEvent::Git(GitDone::Status { root, result }) => self.app.side.set_git(&root, result),
+            AppEvent::HistoryPage { root, skip, result } => self.app.side.history.loaded(&root, skip, result),
+            AppEvent::CommitFiles { root, hash, result } => self.app.side.history.files_loaded(&root, &hash, result),
             AppEvent::Git(GitDone::Generated { id, result }) => self.app.commit_generated(id, result),
             AppEvent::Git(GitDone::Committed { result }) => self.app.committed(result),
             AppEvent::Git(GitDone::Op { result }) => self.app.git_done(result),

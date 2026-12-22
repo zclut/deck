@@ -881,6 +881,7 @@ impl App {
             Action::Up => self.move_vertical(-1),
             Action::Down => self.move_vertical(1),
             Action::PrevTab if self.in_file_tree() => self.side.collapse(),
+            Action::PrevTab if self.focus == Focus::Side && self.side.view == SideView::History => self.side.history.collapse(),
             Action::NextTab if self.in_file_tree() => {
                 if self.side.selected_file().is_some_and(|e| e.is_dir && !e.expanded) {
                     self.side.toggle_dir();
@@ -1011,6 +1012,10 @@ impl App {
             Action::ShowSide(view) => {
                 self.layout.side_visible = true;
                 self.layout.zen = false;
+                if view == SideView::History {
+                    // Asked for again: read it fresh.
+                    self.side.history.reset(self.side.root.as_deref());
+                }
                 self.side.view = view;
                 self.focus = Focus::Side;
             }
@@ -1567,6 +1572,7 @@ impl App {
                     }
                 }
                 SideView::Changes => self.diff_selected(),
+                SideView::History => self.history_activate(),
             }
             return;
         }
@@ -1807,6 +1813,7 @@ impl App {
                     self.overlay = Overlay::None;
                 }
                 self.commit_draft = TextInput::default();
+                self.side.history.reset(self.side.root.as_deref());
                 self.say(format!("commit {done}"));
             }
             Err(e) => match &mut self.overlay {
@@ -1842,6 +1849,7 @@ impl App {
             SideView::Files => self.side.selected_file().map(|e| (e.rel.clone(), e.is_dir)),
             // In the changes list Supr discards (new files go to the Trash).
             SideView::Changes => return self.change_op(None, FileAct::Discard),
+            SideView::History => return,
         };
         if let Some((rel, is_dir)) = target {
             self.overlay = Overlay::ConfirmTrash { rel, is_dir };
@@ -1922,6 +1930,7 @@ impl App {
             SideView::Changes => {
                 self.side.selected_change().map(|c| (PathBuf::from(&c.path), c.mark == GitMark::Deleted))
             }
+            SideView::History => self.history_selected_path(),
         }
     }
 
@@ -1953,6 +1962,11 @@ impl App {
     /// Switch to the tab of this kind in the workspace (restarting it if it
     /// ended), or create it.
     fn open_tab(&mut self, kind: TabKind, launch: Launch) {
+        self.open_tab_named(kind, launch, None)
+    }
+
+    /// `open_tab`, with the name a new tab gets (None: from its file).
+    pub(crate) fn open_tab_named(&mut self, kind: TabKind, launch: Launch, custom: Option<String>) {
         let existing = self.active_ws().tabs.iter().position(|t| t.kind == kind);
         match existing {
             Some(i) => {
@@ -1982,6 +1996,7 @@ impl App {
                     }
                     _ => "tab".into(),
                 };
+                let name = custom.unwrap_or(name);
                 self.focus = Focus::Tree;
                 self.create_tab(NewTab { name, kind, launch });
             }

@@ -1,6 +1,7 @@
 //! Drawing. Reads `App`, never mutates it.
 
 mod dialogs;
+mod history;
 pub mod icons;
 mod panels;
 mod screen;

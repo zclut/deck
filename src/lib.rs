@@ -27,6 +27,7 @@ pub mod palette;
 pub mod protocol;
 pub mod state;
 pub mod side;
+pub mod history;
 pub mod scm;
 pub mod term;
 pub mod trash;

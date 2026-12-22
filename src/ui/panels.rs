@@ -443,9 +443,19 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
         trf!("{} Changes {}", "{} Cambios {}", icons::changes(), s.changes().len()),
         tab_style(s.view == SideView::Changes),
     );
-    let (fw, cw) = (files.width() as u16, changes.width() as u16);
+    // History: just its icon unless shown (the title is narrow).
+    let history = Span::styled(
+        match (s.view == SideView::History, icons::history()) {
+            (true, icon) => format!("{icon} {}", crate::i18n::tr("History", "Historial")).trim_start().to_string(),
+            (false, "") => "Log".to_string(),
+            (false, icon) => icon.to_string(),
+        },
+        tab_style(s.view == SideView::History),
+    );
+    let (fw, cw, lw) = (files.width() as u16, changes.width() as u16, history.width() as u16);
     let fx = area.x + 2;
     let cx = fx + fw + 3;
+    let lx = cx + cw + 3;
     let right = area.right().saturating_sub(1);
     if fx < right {
         hits.push(Rect::new(fx, area.y, fw.min(right - fx), 1), Target::SideView(SideView::Files));
@@ -453,7 +463,18 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
     if cx < right {
         hits.push(Rect::new(cx, area.y, cw.min(right - cx), 1), Target::SideView(SideView::Changes));
     }
-    let title = Line::from(vec![Span::raw(" "), files, Span::styled(" │ ", theme::dim()), changes, Span::raw(" ")]);
+    if lx < right {
+        hits.push(Rect::new(lx, area.y, lw.min(right - lx), 1), Target::SideView(SideView::History));
+    }
+    let title = Line::from(vec![
+        Span::raw(" "),
+        files,
+        Span::styled(" │ ", theme::dim()),
+        changes,
+        Span::styled(" │ ", theme::dim()),
+        history,
+        Span::raw(" "),
+    ]);
     let mut block = panel(title, focused, theme::ACCENT).padding(Padding::horizontal(1));
     // Files: a button on the bottom edge that shows the folder in Finder
     // (Linux: the file manager).
@@ -474,6 +495,10 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
             PanelView { lines, sel, targets, buttons: vec![], cursor: None }
         }
         SideView::Changes => changes_lines(app, width),
+        SideView::History => {
+            let (lines, sel, targets) = super::history::lines(app, width);
+            PanelView { lines, sel, targets, buttons: vec![], cursor: None }
+        }
     };
     let sel_line = view.sel;
     let lines: Vec<Line> = view
