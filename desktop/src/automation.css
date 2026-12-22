@@ -70,3 +70,18 @@ input[type="color"] { width: 44px; height: 30px; padding: 2px; }
 .bot-body { overflow-y: auto; padding: 14px 16px; gap: 12px; }
 .bot-body .f-hint { margin: 0; font-size: 12px; line-height: 1.45; }
 .bot-modal .modal-foot button { padding: 5px 14px; font-size: 12.5px; }
+
+/* agent options in the bot editor */
+.args-host, .args-ed { display: flex; flex-direction: column; gap: 12px; }
+.args-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.args-cell { display: flex; flex-direction: column; gap: 6px; }
+.args-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 10px; font-size: 12px; border: 1px solid var(--line-2); border-radius: 14px; color: var(--text-2); background: transparent; }
+.chip:hover { border-color: var(--text-3); color: var(--text); background: transparent; }
+.chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
+.chip.on::before { content: "✓ "; }
+.chip.danger.on { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+input.mono { font-family: var(--mono); font-size: 12px; }
+.args-preview { font-size: 11.5px; color: var(--text-3); background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  padding: 7px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mono { font-family: var(--mono); }

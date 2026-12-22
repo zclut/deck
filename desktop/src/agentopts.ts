@@ -1,0 +1,228 @@
+// Easy arguments for a bot's agent: the model and the usual options of
+// each known CLI as menus and switches, with the rest as free text. They
+// all end up in the bot's `args` string, so nothing else changes.
+
+import { el } from "./ext";
+
+interface Choice {
+  label: string;
+  flag: string;
+  /// [value, label]; "" is the CLI's default (the flag is left out).
+  values: [string, string][];
+  /// A value can also be typed (e.g. a model the list does not have).
+  custom?: boolean;
+  hint?: string;
+}
+interface Toggle {
+  label: string;
+  args: string[];
+  hint?: string;
+  danger?: boolean;
+}
+interface Spec {
+  choices: Choice[];
+  toggles: Toggle[];
+}
+
+const SPECS: Record<string, Spec> = {
+  claude: {
+    choices: [
+      { label: "Modelo", flag: "--model", custom: true, values: [["", "Por defecto"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]] },
+      {
+        label: "Permisos",
+        flag: "--permission-mode",
+        values: [["", "Preguntar (por defecto)"], ["plan", "Solo planificar"], ["acceptEdits", "Aceptar ediciones"], ["bypassPermissions", "Sin preguntar nada"]],
+        hint: "«Sin preguntar nada» deja que ejecute cualquier comando.",
+      },
+    ],
+    toggles: [{ label: "Seguir la última conversación", args: ["--continue"] }],
+  },
+  codex: {
+    choices: [
+      { label: "Modelo", flag: "-m", custom: true, values: [["", "Por defecto"], ["gpt-5-codex", "GPT-5 Codex"], ["gpt-5", "GPT-5"]] },
+      {
+        label: "Sandbox",
+        flag: "-s",
+        values: [["", "Por defecto"], ["read-only", "Solo lectura"], ["workspace-write", "Escribir en el workspace"], ["danger-full-access", "Acceso total"]],
+      },
+    ],
+    toggles: [
+      { label: "Automático (--full-auto)", args: ["--full-auto"] },
+      { label: "Buscar en la web", args: ["--search"] },
+    ],
+  },
+  gemini: {
+    choices: [{ label: "Modelo", flag: "-m", custom: true, values: [["", "Por defecto"], ["gemini-2.5-pro", "Gemini 2.5 Pro"], ["gemini-2.5-flash", "Gemini 2.5 Flash"]] }],
+    toggles: [{ label: "Aprobar todo (--yolo)", args: ["--yolo"], danger: true }],
+  },
+  copilot: {
+    choices: [{ label: "Modelo", flag: "--model", custom: true, values: [["", "Por defecto"], ["claude-sonnet-4.5", "Claude Sonnet 4.5"], ["gpt-5", "GPT-5"]] }],
+    toggles: [{ label: "Permitir todas las herramientas", args: ["--allow-all-tools"], danger: true }],
+  },
+};
+
+/// The spec for an agent's command (`claude`, `/opt/bin/codex`…).
+function specFor(command: string): Spec | null {
+  const base = command.trim().split(/\s+/)[0]?.split("/").pop() ?? "";
+  return SPECS[base] ?? null;
+}
+
+/// Split like a shell (quotes and backslashes), enough for flags.
+export function splitArgs(s: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let q: string | null = null;
+  let any = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === q) q = null;
+      else if (c === "\\" && q === '"' && i + 1 < s.length) cur += s[++i];
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      q = c;
+      any = true;
+    } else if (c === "\\" && i + 1 < s.length) {
+      cur += s[++i];
+      any = true;
+    } else if (/\s/.test(c)) {
+      if (cur || any) out.push(cur);
+      cur = "";
+      any = false;
+    } else cur += c;
+  }
+  if (cur || any) out.push(cur);
+  return out;
+}
+
+function quote(a: string): string {
+  return /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+}
+const join = (list: string[]) => list.map(quote).join(" ");
+
+interface Parsed {
+  choice: Map<string, string>;
+  toggle: Set<number>;
+  extra: string;
+}
+
+function parse(spec: Spec, args: string): Parsed {
+  let list = splitArgs(args);
+  const choice = new Map<string, string>();
+  for (const c of spec.choices) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === c.flag && i + 1 < list.length) {
+        choice.set(c.flag, list[i + 1]);
+        list.splice(i, 2);
+        break;
+      }
+      if (list[i].startsWith(c.flag + "=")) {
+        choice.set(c.flag, list[i].slice(c.flag.length + 1));
+        list.splice(i, 1);
+        break;
+      }
+    }
+  }
+  const toggle = new Set<number>();
+  spec.toggles.forEach((t, ti) => {
+    const i = list.findIndex((_, k) => t.args.every((a, j) => list[k + j] === a));
+    if (i >= 0) {
+      toggle.add(ti);
+      list = [...list.slice(0, i), ...list.slice(i + t.args.length)];
+    }
+  });
+  return { choice, toggle, extra: join(list) };
+}
+
+function build(spec: Spec, p: Parsed): string {
+  const out: string[] = [];
+  for (const c of spec.choices) {
+    const v = p.choice.get(c.flag);
+    if (v) out.push(c.flag, v);
+  }
+  spec.toggles.forEach((t, i) => p.toggle.has(i) && out.push(...t.args));
+  return [join(out), p.extra.trim()].filter(Boolean).join(" ");
+}
+
+/// The editor for `args` of an agent run as `command`. `change` gets the
+/// new args string on every edit.
+export function argsEditor(command: string, args: string, change: (args: string) => void): HTMLElement {
+  const box = el("div", "args-ed");
+  const spec = specFor(command);
+  const extra = el("input");
+  extra.spellcheck = false;
+  extra.className = "mono";
+  if (!spec) {
+    extra.value = args;
+    extra.placeholder = "--model … (opcional)";
+    extra.oninput = () => change(extra.value);
+    box.append(row("Argumentos", extra, "Se añaden al comando del agente."));
+    return box;
+  }
+  const p = parse(spec, args);
+  const emit = () => change(build(spec, p));
+
+  const grid = el("div", "args-grid");
+  for (const c of spec.choices) {
+    const cur = p.choice.get(c.flag) ?? "";
+    const known = c.values.some(([v]) => v === cur);
+    const sel = el("select");
+    for (const [v, t] of c.values) sel.append(Object.assign(el("option", "", t), { value: v }));
+    if (c.custom) sel.append(Object.assign(el("option", "", "Otro…"), { value: "\u0000other" }));
+    const own = el("input");
+    own.className = "mono";
+    own.spellcheck = false;
+    own.placeholder = "nombre del modelo";
+    own.value = known ? "" : cur;
+    own.hidden = known;
+    sel.value = known ? cur : "\u0000other";
+    sel.onchange = () => {
+      const other = sel.value === "\u0000other";
+      own.hidden = !other;
+      p.choice.set(c.flag, other ? own.value.trim() : sel.value);
+      if (other) own.focus();
+      emit();
+    };
+    own.oninput = () => {
+      p.choice.set(c.flag, own.value.trim());
+      emit();
+    };
+    const cell = el("div", "args-cell");
+    cell.append(sel, own);
+    grid.append(row(c.label, cell, c.hint ?? ""));
+  }
+  box.append(grid);
+
+  if (spec.toggles.length) {
+    const chips = el("div", "args-chips");
+    spec.toggles.forEach((t, i) => {
+      const chip = el("button", "chip" + (p.toggle.has(i) ? " on" : "") + (t.danger ? " danger" : ""));
+      chip.type = "button";
+      chip.textContent = t.label;
+      chip.title = t.args.join(" ") + (t.danger ? " — el agente actúa sin pedir permiso" : "");
+      chip.onclick = () => {
+        p.toggle.has(i) ? p.toggle.delete(i) : p.toggle.add(i);
+        chip.classList.toggle("on", p.toggle.has(i));
+        emit();
+      };
+      chips.append(chip);
+    });
+    box.append(row("Opciones", chips));
+  }
+
+  extra.value = p.extra;
+  extra.placeholder = "otros flags (opcional)";
+  extra.oninput = () => {
+    p.extra = extra.value;
+    emit();
+  };
+  box.append(row("Más argumentos", extra));
+  return box;
+}
+
+function row(label: string, input: HTMLElement, hint = ""): HTMLElement {
+  const r = el("div", "f-row");
+  r.append(el("span", "f-label", label), input);
+  if (hint) r.append(el("span", "f-hint", hint));
+  return r;
+}

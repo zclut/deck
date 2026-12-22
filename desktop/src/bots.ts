@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { button, ctx, el, field, input, select, wsLabel } from "./ext";
+import { argsEditor } from "./agentopts";
 import { integration, integrationIcon, integrations, onIntegrations, openAgentsEditor } from "./integrations";
 
 export interface Bot {
@@ -111,7 +112,6 @@ function form(b: Bot, close: () => void): HTMLElement {
   body.append(field("Nombre", name));
   const usable = integrations.filter((i) => i.command.trim() || i.id === b.agent);
   const agent = select(usable.map((i) => [i.id, i.name + (i.found === false ? " (no encontrado)" : "")]), b.agent);
-  agent.onchange = () => (b.agent = agent.value);
   const agentRow = el("div", "f-inline");
   agentRow.append(agent, button("⚙", "Configurar agentes", () => openAgentsEditor(b.agent)));
   body.append(field("Agente", agentRow));
@@ -121,9 +121,32 @@ function form(b: Bot, close: () => void): HTMLElement {
   prompt.placeholder = "Revisa los cambios sin commitear y sugiere mejoras…";
   prompt.oninput = () => (b.prompt = prompt.value);
   body.append(field("Prompt", prompt));
-  const args = input(b.args, "--model opus");
-  args.oninput = () => (b.args = args.value);
-  body.append(field("Argumentos extra", args, "Opcional: modelo, permisos…"));
+  // Model and options of the chosen agent; they live in `args`.
+  const argsBox = el("div", "args-host");
+  const preview = el("div", "args-preview mono");
+  const showPreview = () => {
+    const ag = integration(b.agent);
+    const p = b.prompt.trim().replace(/\s+/g, " ");
+    const parts = [ag?.command.trim() || "?", ag?.args.trim() ?? "", b.args.trim(), p ? `"${p.length > 40 ? p.slice(0, 40) + "…" : p}"` : ""];
+    preview.textContent = "$ " + parts.filter(Boolean).join(" ");
+  };
+  const drawArgs = () => {
+    argsBox.replaceChildren(
+      argsEditor(integration(b.agent)?.command ?? "", b.args, (a) => {
+        b.args = a;
+        showPreview();
+      }),
+    );
+    showPreview();
+  };
+  agent.onchange = () => {
+    b.agent = agent.value;
+    b.args = ""; // each CLI has its own flags
+    drawArgs();
+  };
+  prompt.addEventListener("input", showPreview);
+  drawArgs();
+  body.append(argsBox, preview);
   const ws = select([["", "Workspace actual (el que esté abierto)"], ...ctx.workspaces().map((w) => [w.path, w.label] as [string, string])], b.workspace ?? "");
   ws.onchange = () => (b.workspace = ws.value || null);
   body.append(field("Workspace", ws));
