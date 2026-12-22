@@ -250,8 +250,8 @@ function renderTree() {
           else if (running.length) r.append(el("span", "muted", String(running.length)));
           r.onclick = () => selectWs(w.path);
           box.append(r);
-          // Every workspace with a console open shows its tabs.
-          if (running.length && w.path !== activeWs) {
+          // Every workspace with a console open shows its tabs, the open one too.
+          if (running.length) {
             const line = el("div", "tabline");
             for (const t of running) line.append(icon(t.kind));
             box.append(line);
