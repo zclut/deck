@@ -193,3 +193,5 @@ button.info-btn::after { content: attr(data-tip); position: absolute; left: 50%;
   box-shadow: 0 8px 20px rgba(0, 0, 0, .45); color: var(--text); font: 12px/1.45 var(--sans, -apple-system, system-ui, sans-serif);
   font-style: normal; text-align: left; white-space: normal; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 70; }
 button.info-btn:hover::after, button.info-btn.show::after { opacity: 1; }
+.dd-more { padding: 6px 10px; margin-top: 2px; border-top: 1px solid var(--line); color: var(--accent); font-size: 12.5px; cursor: default; }
+.dd-more:hover { color: var(--text); background: var(--bg-3); border-radius: 6px; }

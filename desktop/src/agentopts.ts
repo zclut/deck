@@ -5,6 +5,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import { el } from "./ext";
 
+/// The models worth showing first: the newest of each Claude family, or
+/// the first few of the others.
+function main(agent: string, list: [string, string][]): string[] {
+  if (agent !== "claude") return list.slice(0, 3).map(([id]) => id);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const [id] of list) {
+    const fam = /^claude-(opus|sonnet|haiku|fable)/.exec(id)?.[1] ?? id;
+    if (!seen.has(fam)) {
+      seen.add(fam);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
 /// The agent's own model list, asked once per app run.
 const models = new Map<string, Promise<[string, string][]>>();
 function cachedModels(agent: string): Promise<[string, string][]> {
@@ -206,12 +222,20 @@ export function argsEditor(command: string, args: string, change: (args: string)
     own.className = "mono";
     own.spellcheck = false;
     own.placeholder = "nombre del modelo";
+    let more = new Set<string>();
     const fill = (values: [string, string][]) => {
-      const all = [...values, ...(c.extra ?? [])];
+      // Main ones, aliases, "Otro…", then the rest (behind "Ver más").
+      const all = [...values.filter(([v]) => !more.has(v)), ...(c.extra ?? []), ...values.filter(([v]) => more.has(v))];
       const now = p.choice.get(c.flag) ?? cur;
       const known = all.some(([v]) => v === now);
-      sel.replaceChildren(...all.map(([v, t]) => Object.assign(el("option", "", t), { value: v })));
+      const opt = ([v, t]: [string, string]) => {
+        const o = Object.assign(el("option", "", t), { value: v });
+        if (more.has(v)) o.dataset.more = "";
+        return o;
+      };
+      sel.replaceChildren(...all.filter(([v]) => !more.has(v)).map(opt));
       if (c.custom) sel.append(Object.assign(el("option", "", "Otro…"), { value: "\u0000other" }));
+      sel.append(...all.filter(([v]) => more.has(v)).map(opt));
       own.value = known ? "" : now;
       own.hidden = known;
       sel.value = known ? now : "\u0000other";
@@ -219,7 +243,10 @@ export function argsEditor(command: string, args: string, change: (args: string)
     fill(c.values);
     if (c.live) {
       cachedModels(c.live).then((list) => {
-        if (list.length) fill([["", "Por defecto"], ...list]);
+        if (!list.length) return;
+        // The newest of each family first; the rest behind "Ver más".
+        more = new Set(list.map(([id]) => id).filter((id) => !main(c.live!, list).includes(id)));
+        fill([["", "Por defecto"], ...list.filter(([id]) => !more.has(id)), ...list.filter(([id]) => more.has(id))]);
       });
     }
     sel.onchange = () => {

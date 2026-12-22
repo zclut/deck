@@ -74,6 +74,10 @@ function show(sel: HTMLSelectElement, btn: HTMLElement, refresh: () => void) {
   pop.dataset.for = sel.dataset.ddId;
   const items: { el: HTMLElement; opt: HTMLOptionElement }[] = [];
   let cur = 0;
+  // Options marked data-more hide behind a "Ver más" row, unless one is chosen.
+  const moreOpts = [...sel.querySelectorAll<HTMLOptionElement>("option[data-more]")];
+  const expanded = moreOpts.some((o) => o.selected);
+  const later: HTMLElement[] = [];
   for (const node of [...sel.children]) {
     const add = (opt: HTMLOptionElement) => {
       const it = document.createElement("div");
@@ -90,7 +94,10 @@ function show(sel: HTMLSelectElement, btn: HTMLElement, refresh: () => void) {
         mark();
       };
       items.push({ el: it, opt });
-      pop.append(it);
+      if (opt.dataset.more != null && !expanded) {
+        it.hidden = true;
+        later.push(it);
+      } else pop.append(it);
     };
     if (node instanceof HTMLOptGroupElement) {
       const h = document.createElement("div");
@@ -99,6 +106,25 @@ function show(sel: HTMLSelectElement, btn: HTMLElement, refresh: () => void) {
       pop.append(h);
       for (const o of node.querySelectorAll("option")) add(o);
     } else if (node instanceof HTMLOptionElement) add(node);
+  }
+  if (later.length) {
+    const sep = document.createElement("div");
+    sep.className = "dd-group";
+    sep.textContent = "Más";
+    sep.hidden = true;
+    const moreRow = document.createElement("div");
+    moreRow.className = "dd-more";
+    moreRow.textContent = `Ver más (${later.length})`;
+    moreRow.onmousedown = (e) => e.preventDefault();
+    moreRow.onclick = (e) => {
+      e.stopPropagation();
+      sep.hidden = false;
+      later.forEach((i) => (i.hidden = false));
+      moreRow.remove();
+      pop.style.maxHeight = "320px";
+      sep.scrollIntoView({ block: "nearest" });
+    };
+    pop.append(sep, ...later, moreRow);
   }
   cur = Math.max(0, items.findIndex((i) => i.opt.selected));
   const mark = () => {
@@ -118,8 +144,15 @@ function show(sel: HTMLSelectElement, btn: HTMLElement, refresh: () => void) {
   };
   const keys = (e: KeyboardEvent) => {
     if (e.key === "Escape") close();
-    else if (e.key === "ArrowDown") cur = Math.min(items.length - 1, cur + 1);
-    else if (e.key === "ArrowUp") cur = Math.max(0, cur - 1);
+    else if (e.key === "ArrowDown") {
+      let k = cur + 1;
+      while (k < items.length && items[k].el.hidden) k++;
+      if (k < items.length) cur = k;
+    } else if (e.key === "ArrowUp") {
+      let k = cur - 1;
+      while (k >= 0 && items[k].el.hidden) k--;
+      if (k >= 0) cur = k;
+    }
     else if (e.key === "Enter" || e.key === " ") return (e.preventDefault(), e.stopPropagation(), items[cur] && pick(items[cur].opt));
     else return;
     e.preventDefault();
