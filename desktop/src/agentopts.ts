@@ -2,7 +2,20 @@
 // each known CLI as menus and switches, with the rest as free text. They
 // all end up in the bot's `args` string, so nothing else changes.
 
+import { invoke } from "@tauri-apps/api/core";
 import { el } from "./ext";
+
+/// The agent's own model list, asked once per app run.
+const models = new Map<string, Promise<[string, string][]>>();
+function cachedModels(agent: string): Promise<[string, string][]> {
+  let p = models.get(agent);
+  if (!p) {
+    p = invoke<[string, string][]>("agent_models", { agent }).catch(() => []);
+    models.set(agent, p);
+    p.then((l) => l.length || models.delete(agent)); // retry next time if it failed
+  }
+  return p;
+}
 
 interface Choice {
   label: string;
@@ -12,6 +25,11 @@ interface Choice {
   /// A value can also be typed (e.g. a model the list does not have).
   custom?: boolean;
   hint?: string;
+  /// The models come from the agent itself (`agent_models`); `values`
+  /// is what shows until they arrive (or if they can't be read).
+  live?: string;
+  /// Always offered after the live list (e.g. Claude's "latest" aliases).
+  extra?: [string, string][];
 }
 interface Toggle {
   label: string;
@@ -31,17 +49,20 @@ const SPECS: Record<string, Spec> = {
         label: "Modelo",
         flag: "--model",
         custom: true,
+        live: "claude",
         values: [
           ["", "Por defecto"],
           ["claude-opus-5-6", "Opus 5.6"],
           ["claude-sonnet-5-6", "Sonnet 5.6"],
           ["claude-haiku-5-5", "Haiku 5.5"],
           ["claude-fable-5-2", "Fable 5.2"],
+        ],
+        extra: [
           ["opus", "Opus (siempre la última)"],
           ["sonnet", "Sonnet (siempre la última)"],
           ["haiku", "Haiku (siempre la última)"],
         ],
-        hint: "Las versiones fijas no cambian solas; «siempre la última» usa la versión más nueva de esa familia.",
+        hint: "La lista sale de tu cuenta de Claude. Una versión fija no cambia sola; «siempre la última» usa la más nueva de esa familia.",
       },
       {
         label: "Permisos",
@@ -54,7 +75,7 @@ const SPECS: Record<string, Spec> = {
   },
   codex: {
     choices: [
-      { label: "Modelo", flag: "-m", custom: true, values: [["", "Por defecto"], ["gpt-5-codex", "GPT-5 Codex"], ["gpt-5", "GPT-5"]] },
+      { label: "Modelo", flag: "-m", custom: true, live: "codex", values: [["", "Por defecto"], ["gpt-5-codex", "GPT-5 Codex"], ["gpt-5", "GPT-5"]], hint: "La lista es la que Codex guarda en ~/.codex/models_cache.json." },
       {
         label: "Sandbox",
         flag: "-s",
@@ -180,17 +201,27 @@ export function argsEditor(command: string, args: string, change: (args: string)
   const grid = el("div", "args-grid");
   for (const c of spec.choices) {
     const cur = p.choice.get(c.flag) ?? "";
-    const known = c.values.some(([v]) => v === cur);
     const sel = el("select");
-    for (const [v, t] of c.values) sel.append(Object.assign(el("option", "", t), { value: v }));
-    if (c.custom) sel.append(Object.assign(el("option", "", "Otro…"), { value: "\u0000other" }));
     const own = el("input");
     own.className = "mono";
     own.spellcheck = false;
     own.placeholder = "nombre del modelo";
-    own.value = known ? "" : cur;
-    own.hidden = known;
-    sel.value = known ? cur : "\u0000other";
+    const fill = (values: [string, string][]) => {
+      const all = [...values, ...(c.extra ?? [])];
+      const now = p.choice.get(c.flag) ?? cur;
+      const known = all.some(([v]) => v === now);
+      sel.replaceChildren(...all.map(([v, t]) => Object.assign(el("option", "", t), { value: v })));
+      if (c.custom) sel.append(Object.assign(el("option", "", "Otro…"), { value: "\u0000other" }));
+      own.value = known ? "" : now;
+      own.hidden = known;
+      sel.value = known ? now : "\u0000other";
+    };
+    fill(c.values);
+    if (c.live) {
+      cachedModels(c.live).then((list) => {
+        if (list.length) fill([["", "Por defecto"], ...list]);
+      });
+    }
     sel.onchange = () => {
       const other = sel.value === "\u0000other";
       own.hidden = !other;

@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod models;
 mod projects;
 mod fileops;
 mod scm_cmds;
@@ -731,6 +732,7 @@ fn main() {
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create,
+            models::agent_models,
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs,

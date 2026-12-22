@@ -112,6 +112,33 @@ fn fetch_claude(token: &str) -> Usage {
     }
 }
 
+/// The Claude models the signed-in account can use, newest first, as
+/// (id, display name), from the Models API with Claude Code's own login.
+pub fn claude_models(home: &Path) -> Result<Vec<(String, String)>, String> {
+    let token = claude_token(home).ok_or_else(|| "no Claude login".to_string())??;
+    let headers = [
+        format!("Authorization: Bearer {token}"),
+        "anthropic-beta: oauth-2025-04-20".into(),
+        "anthropic-version: 2023-06-01".into(),
+    ];
+    get("https://api.anthropic.com/v1/models?limit=100", &headers).map(|b| parse_models(&b))
+}
+
+pub fn parse_models(body: &str) -> Vec<(String, String)> {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    v["data"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| {
+                    let id = m["id"].as_str()?;
+                    Some((id.to_string(), m["display_name"].as_str().unwrap_or(id).to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn parse_claude(body: &str) -> Usage {
     let Ok(v) = serde_json::from_str::<Value>(body) else {
         return Usage::failed(Provider::Claude, "unexpected answer".into());
@@ -293,4 +320,12 @@ mod tests {
         assert_eq!(until(1000 + 3 * 86400 + 4 * 3600, 1000), "3d 4h");
         assert_eq!(until(1000 + 30, 1000), "1m");
     }
+
+    #[test]
+    fn models_list() {
+        let body = r#"{"data":[{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6"},{"id":"x"},{"nope":1}],"has_more":false}"#;
+        assert_eq!(parse_models(body), [("claude-opus-5-6".into(), "Claude Opus 5.6".into()), ("x".into(), "x".into())]);
+        assert!(parse_models("not json").is_empty());
+    }
+
 }
