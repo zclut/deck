@@ -8,6 +8,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -275,6 +276,7 @@ impl Daemon {
 
         let tx = self.tx.clone();
         let rid = id.clone();
+        let (drained_tx, drained) = mpsc::channel::<()>();
         thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             loop {
@@ -287,6 +289,7 @@ impl Daemon {
                     }
                 }
             }
+            drop(drained_tx);
         });
         let tx = self.tx.clone();
         let wid = id.clone();
@@ -295,6 +298,10 @@ impl Daemon {
                 Ok(st) => st.exit_code() as i32,
                 Err(_) => -1,
             };
+            // Report the exit after the last output, not before it. A
+            // background job still holding the terminal keeps it open, so
+            // don't wait for that forever.
+            let _ = drained.recv_timeout(Duration::from_millis(500));
             let _ = tx.send(Msg::Exit(wid, code));
         });
 
