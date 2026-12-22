@@ -7,6 +7,10 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { handleKey, matches, registerAction } from "./keymap";
+import { loadSettings, renderSettings } from "./settings";
+import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
+import { loadUsage, renderStatus } from "./statusbar";
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -33,15 +37,15 @@ interface FolderInfo { name: string; path: string; workspaces: WsInfo[] }
 interface ProjectInfo { name: string; collapsed: boolean; folders: FolderInfo[] }
 interface Tree { projects: ProjectInfo[]; active: number; templates: { label: string; kind: string }[] }
 interface Change { section: string; path: string; mark: string; added: number | null; removed: number | null }
-interface Usage { provider: "claude" | "codex"; error: string | null; windows: { label: string; used: number; resetsAt: number | null }[] }
 
 // ── state ───────────────────────────────────────────────────────────────
 
 let tree: Tree = { projects: [], active: 0, templates: [] };
 let activeWs: string | null = localStorage.getItem("ws");
 let activeTab: string | null = null;
-let view: "ws" | "board" = "ws";
-let boardFilter = "all";
+/// The page shown in the main area instead of a terminal (Ajustes…), if any.
+let activePage: string | null = null;
+const openPages: string[] = [];
 const agents = new Map<string, AgentState>();
 const collapsed = new Set<string>(JSON.parse(localStorage.getItem("collapsed") || "[]"));
 
@@ -93,7 +97,9 @@ class Term {
         e.preventDefault();
         return false;
       }
-      // ⌘ shortcuts belong to the app, except copy/paste/select all.
+      // ⌘ shortcuts belong to the app, except copy/paste/select all; so do
+      // keys the user bound to an app action.
+      if (matches(e)) return false;
       if (e.metaKey && !["c", "v", "a"].includes(e.key.toLowerCase())) return false;
       return true;
     });
@@ -123,7 +129,6 @@ function termFor(id: string) {
 }
 
 function send(id: string, data: string, binary: boolean) {
-  if (view !== "ws") return;
   invoke("input", { id, data, binary }).catch(toast);
 }
 
@@ -243,12 +248,12 @@ function renderTree() {
 }
 
 function selectWs(path: string) {
-  if (path === activeWs && view === "ws") return;
+  if (path === activeWs && !activePage) return;
   activeWs = path;
   localStorage.setItem("ws", path);
   const w = currentWs();
   activeTab = w && w.tabs.length ? w.tabs[Math.min(w.activeTab, w.tabs.length - 1)].id : null;
-  setView("ws");
+  activePage = null;
   renderAll();
   refreshGit();
   filesFor = null;
@@ -275,16 +280,48 @@ function renderTabs() {
     };
     b.append(icon(t.kind), el("span", "", t.name), dotFor(t), x);
     b.onclick = () => showTab(t.id);
+    middleClose(b, () => closeTab(t.id));
     bar.append(b);
   });
-  $("term-empty").hidden = tabs.length > 0;
+  for (const id of openPages) {
+    const p = PAGES[id];
+    const b = el("div", "tab page" + (id === activePage ? " on" : ""));
+    b.title = p.title;
+    const x = el("span", "x", "✕");
+    x.onclick = (e) => {
+      e.stopPropagation();
+      closePage(id);
+    };
+    const ic = el("span", "ico muted");
+    ic.innerHTML = p.icon;
+    b.append(ic, el("span", "", p.title), x);
+    b.onclick = () => openPage(id);
+    middleClose(b, () => closePage(id));
+    bar.append(b);
+  }
+  if (activePage) bar.querySelectorAll(".tab:not(.page)").forEach((b) => b.classList.remove("on"));
+  $("term-empty").hidden = tabs.length > 0 || !!activePage;
   const file = tabs.find((t) => t.id === activeTab)?.file;
   if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
 }
 
+/// Close on a middle click, like a browser's (and VS Code's) tabs.
+function middleClose(tab: HTMLElement, close: () => void) {
+  tab.onmousedown = (e) => {
+    if (e.button === 1) e.preventDefault();
+  };
+  tab.onauxclick = (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
+}
+
 function showTab(id: string) {
   activeTab = id;
+  activePage = null;
   invoke("select_tab", { id }).catch(() => {});
   renderTabs();
 }
@@ -295,7 +332,17 @@ function showTerm() {
   for (const c of [...host.children]) if (!activeTab || (c as HTMLElement).dataset.id !== activeTab) c.remove();
   const bar = $("term-exited");
   bar.classList.remove("show");
-  if (!activeTab || view !== "ws") return;
+  $("term-host").hidden = !!activePage;
+  $("page-host").hidden = !activePage;
+  if (activePage) {
+    const ph = $("page-host");
+    if (ph.dataset.page !== activePage) {
+      ph.dataset.page = activePage;
+      PAGES[activePage].render(ph);
+    }
+    return;
+  }
+  if (!activeTab) return;
   const info = findTab(activeTab);
   if (!info) return;
   const t = termFor(activeTab);
@@ -339,7 +386,7 @@ function restart(id: string) {
 
 let lastSize = "";
 function fitActive() {
-  if (!activeTab || view !== "ws") return;
+  if (!activeTab || activePage) return;
   const t = terms.get(activeTab);
   if (!t || !t.opened) return;
   try {
@@ -429,20 +476,24 @@ const SECTIONS: [string, string][] = [
   ["untracked", "Nuevos"],
 ];
 let changes: Change[] = [];
+let gitInfo = { ws: "", branch: "", ahead: 0, behind: 0 };
 
 async function refreshGit() {
   const ws = activeWs;
-  if (!ws || $("ws-view").classList.contains("no-side")) return;
+  if (!ws) return;
   try {
     const s = await invoke<{ branch: string; ahead: number; behind: number; changes: Change[] }>("git_status", { path: ws });
     if (ws !== activeWs) return;
     changes = s.changes;
+    gitInfo = { ws, branch: s.branch, ahead: s.ahead, behind: s.behind };
     const ab = [s.ahead ? `↑${s.ahead}` : "", s.behind ? `↓${s.behind}` : ""].join(" ").trim();
     $("branch-line").textContent = `⎇ ${s.branch} ${ab}`;
   } catch {
     changes = [];
+    gitInfo = { ws, branch: "", ahead: 0, behind: 0 };
     $("branch-line").textContent = "sin git";
   }
+  updateStatus();
   renderChanges();
   if (!$("explorer-pane").hidden && filesFor === activeWs) renderExplorer();
 }
@@ -985,24 +1036,42 @@ $("quick-wrap").onmousedown = (e) => {
   if (e.target === $("quick-wrap")) closeQuick();
 };
 
-type SideView = "explorer" | "search" | "changes";
-function sideView(v: SideView) {
-  if ($("ws-view").classList.contains("no-side")) toggleSide();
-  for (const k of ["explorer", "search", "changes"] as SideView[]) {
-    $("side-" + k).classList.toggle("on", k === v);
-    $(k + "-pane").hidden = k !== v;
-  }
-  localStorage.setItem("sideView", v);
-  if (v === "explorer") loadFiles();
-  if (v === "search") {
+registerSideView({ id: "explorer", title: "Explorador", icon: ICON.files, pane: "explorer-pane", action: "side.explorer", onShow: () => loadFiles() });
+registerSideView({
+  id: "search",
+  title: "Buscar",
+  icon: ICON.search,
+  pane: "search-pane",
+  action: "side.search",
+  onShow: () => {
     const input = $("search-input") as HTMLInputElement;
     input.focus();
     input.select();
+  },
+});
+registerSideView({ id: "changes", title: "Control de código fuente", icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
+
+let curSide = localStorage.getItem("sideView") || "changes";
+const sideHidden = () => $("ws-view").classList.contains("no-side");
+
+/// Show `curSide`'s pane and light its icon.
+function drawSide() {
+  if (!sideViews().some((d) => d.id === curSide)) curSide = sideViews()[0]?.id ?? "";
+  for (const d of sideViews()) {
+    const pane = document.getElementById(d.pane);
+    if (pane) pane.hidden = d.id !== curSide;
   }
+  $("side-head").textContent = sideViews().find((d) => d.id === curSide)?.title ?? "";
+  renderActivityBar($("activity"), sideHidden() ? null : curSide, (id) => (id === curSide && !sideHidden() ? toggleSide() : sideView(id)));
 }
-$("side-explorer").onclick = () => sideView("explorer");
-$("side-search").onclick = () => sideView("search");
-$("side-changes").onclick = () => sideView("changes");
+
+function sideView(v: string) {
+  if (sideHidden()) toggleSide();
+  curSide = v;
+  localStorage.setItem("sideView", v);
+  drawSide();
+  sideViews().find((d) => d.id === v)?.onShow?.();
+}
 
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
@@ -1025,114 +1094,48 @@ $("side-grip").onmousedown = (e) => {
 };
 if (localStorage.getItem("sideW")) document.documentElement.style.setProperty("--side-w", localStorage.getItem("sideW")!);
 
-$("toggle-side").onclick = () => toggleSide();
 function toggleSide() {
   $("ws-view").classList.toggle("no-side");
-  localStorage.setItem("side", $("ws-view").classList.contains("no-side") ? "0" : "1");
+  localStorage.setItem("side", sideHidden() ? "0" : "1");
+  drawSide();
   refreshGit();
   setTimeout(fitActive, 0);
 }
 if (localStorage.getItem("side") === "0") $("ws-view").classList.add("no-side");
 
-// ── board ───────────────────────────────────────────────────────────────
+/// Show or hide the projects tree on the left.
+function toggleLeft() {
+  $("ws-view").classList.toggle("no-left");
+  localStorage.setItem("left", $("ws-view").classList.contains("no-left") ? "0" : "1");
+  setTimeout(fitActive, 0);
+}
+if (localStorage.getItem("left") === "0") $("ws-view").classList.add("no-left");
+drawSide();
 
-const RANK: Record<string, number> = { waiting: 0, working: 1, done: 2, idle: 3 };
+// ── pages in the main area (Ajustes) ────────────────────────────────────
 
-function renderBoard() {
-  const board = $("board");
-  const running = allWs().flatMap((x) => x.w.tabs.filter((t) => t.status === "running").map((t) => ({ ...x, t })));
-  const count = (s: AgentState) => running.filter((x) => agentOf(x.t) === s).length;
-  const fb = document.querySelectorAll<HTMLButtonElement>("#board-filters button");
-  fb.forEach((b) => {
-    b.classList.toggle("on", b.dataset.f === boardFilter);
-    const n = b.querySelector("span");
-    if (n) n.textContent = String(count(b.dataset.f as AgentState) || "");
-  });
-  const shown = running
-    .filter((x) => boardFilter === "all" || agentOf(x.t) === boardFilter)
-    .sort((a, b) => (RANK[agentOf(a.t) ?? "idle"] ?? 3) - (RANK[agentOf(b.t) ?? "idle"] ?? 3));
-  $("board-empty").hidden = shown.length > 0;
-  const keep = new Set(shown.map((x) => x.t.id));
-  for (const c of [...board.children]) if (!keep.has((c as HTMLElement).dataset.id!)) c.remove();
-  shown.forEach((x, i) => {
-    const state = agentOf(x.t);
-    let card = board.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(x.t.id)}"]`);
-    if (!card) {
-      card = el("div", "card");
-      card.dataset.id = x.t.id;
-      card.append(el("div", "head"), el("div", "screen"));
-      card.onclick = () => {
-        activeWs = x.w.path;
-        localStorage.setItem("ws", x.w.path);
-        activeTab = x.t.id;
-        setView("ws");
-        renderAll();
-        refreshGit();
-      };
-    }
-    card.className = "card" + (state === "waiting" ? " waiting" : "");
-    const head = card.querySelector(".head")!;
-    const where = el("span", "where");
-    where.append(document.createTextNode(`${x.p.name}/${x.f.name} · `), el("b", "", x.w.worktree ? x.w.branch : x.w.name), document.createTextNode(` · ${x.t.name}`));
-    const label = { working: "trabaja", waiting: "espera", done: "listo", idle: "abierto" }[state ?? "idle"];
-    head.replaceChildren(icon(x.t.kind), where, el("span", `pill ${state ?? ""}`, label));
-    if (board.children[i] !== card) board.insertBefore(card, board.children[i] ?? null);
-    const screen = card.querySelector<HTMLElement>(".screen")!;
-    const t = termFor(x.t.id);
-    t.mount(screen);
-    t.term.options.disableStdin = true;
-    if (!t.attached) {
-      t.attached = true;
-      invoke("open_tab", { id: x.t.id, rows: t.term.rows, cols: t.term.cols }).catch(() => {});
-    }
-    requestAnimationFrame(() => scaleInto(t, screen));
-  });
+const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLElement) => void }> = {
+  settings: { title: "Ajustes", icon: ICON.gear, render: (host) => renderSettings(host) },
+};
+
+function openPage(id: string) {
+  if (!openPages.includes(id)) openPages.push(id);
+  activePage = id;
+  renderTabs();
 }
 
-/// Shrink a terminal of the session's real size into a card, showing the
-/// lines around the cursor (where agents ask).
-function scaleInto(t: Term, screen: HTMLElement) {
-  const inner = t.box;
-  inner.style.width = "max-content";
-  const xt = inner.querySelector<HTMLElement>(".xterm-screen");
-  if (!xt) return;
-  const w = xt.offsetWidth, h = xt.offsetHeight;
-  const s = Math.min(1, (screen.clientWidth - 12) / Math.max(w, 1));
-  inner.style.transform = `scale(${s})`;
-  const line = h / Math.max(t.term.rows, 1);
-  const cursorBottom = (t.term.buffer.active.cursorY + 2) * line;
-  const visible = (screen.clientHeight - 12) / s;
-  inner.style.top = `${6 + Math.min(0, visible - cursorBottom) * s}px`;
-}
-
-document.querySelectorAll<HTMLButtonElement>("#board-filters button").forEach((b) => {
-  b.onclick = () => {
-    boardFilter = b.dataset.f!;
-    renderBoard();
-  };
-});
-
-function setView(v: "ws" | "board") {
-  view = v;
-  $("view-ws").classList.toggle("on", v === "ws");
-  $("view-board").classList.toggle("on", v === "board");
-  $("ws-view").hidden = v !== "ws";
-  $("board-view").hidden = v !== "board";
-  if (v === "board") {
-    $("board").replaceChildren();
-    renderBoard();
-  } else {
-    for (const t of terms.values()) {
-      t.box.style.top = "";
-      t.box.style.width = "";
-      t.box.style.transform = "";
-    }
-    lastSize = "";
-    renderTabs();
+function closePage(id: string) {
+  const i = openPages.indexOf(id);
+  if (i >= 0) openPages.splice(i, 1);
+  const ph = $("page-host");
+  if (ph.dataset.page === id) {
+    ph.dataset.page = "";
+    ph.replaceChildren();
   }
+  if (activePage === id) activePage = null;
+  renderTabs();
 }
-$("view-ws").onclick = () => setView("ws");
-$("view-board").onclick = () => setView("board");
+$("open-settings").onclick = () => openPage("settings");
 
 // ── palette (⌘K) ────────────────────────────────────────────────────────
 
@@ -1151,7 +1154,7 @@ function paletteItems() {
         go: () => {
           activeWs = x.w.path;
           activeTab = t.id;
-          setView("ws");
+          activePage = null;
           renderAll();
           refreshGit();
         },
@@ -1209,34 +1212,60 @@ $("palette-wrap").onmousedown = (e) => {
 
 // ── shortcuts ───────────────────────────────────────────────────────────
 
-window.addEventListener("keydown", (e) => {
-  if (!e.metaKey) return;
-  const k = e.key.toLowerCase();
-  const tabs = currentWs()?.tabs ?? [];
+const wsTabs = () => currentWs()?.tabs ?? [];
+function cycleTab(d: number) {
+  const tabs = wsTabs();
+  if (!tabs.length) return;
   const i = tabs.findIndex((t) => t.id === activeTab);
-  let handled = true;
-  if (k === "t") templateMenu($("new-tab"));
-  else if (k === "w") activeTab && closeTab(activeTab);
-  else if (k === "p" && !e.shiftKey) openQuick();
-  else if (k === "k" || (k === "p" && e.shiftKey)) openPalette();
-  else if (e.shiftKey && k === "f") sideView("search");
-  else if (e.shiftKey && k === "e") sideView("explorer");
-  else if (e.shiftKey && k === "g") sideView("changes");
-  else if (k === "e") setView(view === "board" ? "ws" : "board");
-  else if (k === "\\") toggleSide();
-  else if (e.shiftKey && (k === "]" || k === "}")) tabs.length && showTab(tabs[(i + 1) % tabs.length].id);
-  else if (e.shiftKey && (k === "[" || k === "{")) tabs.length && showTab(tabs[(i - 1 + tabs.length) % tabs.length].id);
-  else if (/^[1-9]$/.test(k) && view === "ws") tabs[Number(k) - 1] && showTab(tabs[Number(k) - 1].id);
-  else handled = false;
-  if (handled) e.preventDefault();
+  showTab(tabs[(i + d + tabs.length) % tabs.length].id);
+}
+
+registerAction({ id: "app.settings", label: "Abrir ajustes", group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
+registerAction({ id: "app.quickOpen", label: "Abrir fichero por nombre", group: "General", keys: ["cmd+p"], run: () => openQuick() });
+registerAction({ id: "app.palette", label: "Ir a workspace o tab", group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
+registerAction({ id: "tab.new", label: "Nueva tab", group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
+registerAction({
+  id: "tab.close",
+  label: "Cerrar tab",
+  group: "Tabs",
+  keys: ["cmd+w"],
+  run: () => (activePage ? closePage(activePage) : activeTab && closeTab(activeTab)),
 });
+registerAction({ id: "tab.next", label: "Tab siguiente", group: "Tabs", keys: ["cmd+shift+]"], run: () => cycleTab(1) });
+registerAction({ id: "tab.prev", label: "Tab anterior", group: "Tabs", keys: ["cmd+shift+["], run: () => cycleTab(-1) });
+for (let n = 1; n <= 9; n++) {
+  registerAction({ id: `tab.go${n}`, label: `Ir a la tab ${n}`, group: "Tabs", keys: [`cmd+${n}`], run: () => wsTabs()[n - 1] && showTab(wsTabs()[n - 1].id) });
+}
+registerAction({ id: "side.toggle", label: "Mostrar/ocultar panel derecho", group: "Paneles", keys: ["cmd+b", "cmd+\\"], run: () => toggleSide() });
+registerAction({ id: "left.toggle", label: "Mostrar/ocultar proyectos (izquierda)", group: "Paneles", keys: ["cmd+l"], run: () => toggleLeft() });
+registerAction({ id: "side.explorer", label: "Explorador", group: "Paneles", keys: ["cmd+shift+e"], run: () => sideView("explorer") });
+registerAction({ id: "side.search", label: "Buscar en ficheros", group: "Paneles", keys: ["cmd+shift+f"], run: () => sideView("search") });
+registerAction({ id: "side.changes", label: "Control de código fuente", group: "Paneles", keys: ["cmd+shift+g"], run: () => sideView("changes") });
+
+window.addEventListener("keydown", (e) => handleKey(e));
 
 // ── data ────────────────────────────────────────────────────────────────
 
 function renderAll() {
   renderTree();
-  if (view === "ws") renderTabs();
-  else renderBoard();
+  renderTabs();
+  updateStatus();
+}
+
+function updateStatus() {
+  const w = currentWs();
+  const git = gitInfo.ws === activeWs && gitInfo.branch ? gitInfo : null;
+  const running = allWs().flatMap((x) => x.w.tabs.filter((t) => t.status === "running"));
+  renderStatus(
+    {
+      branch: git?.branch ?? w?.branch ?? null,
+      ahead: git?.ahead ?? 0,
+      behind: git?.behind ?? 0,
+      working: running.filter((t) => agentOf(t) === "working").length,
+      waiting: running.filter((t) => agentOf(t) === "waiting").length,
+    },
+    () => sideView("changes"),
+  );
 }
 
 let reloading = false;
@@ -1258,54 +1287,22 @@ async function reload() {
   }
 }
 
-function pct(n: number) {
-  return n >= 90 ? "err" : n >= 70 ? "warn" : "ok";
-}
-function until(at: number | null) {
-  if (!at) return "";
-  const s = Math.max(0, at - Date.now() / 1000);
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d ? `${d}d${h}h` : h ? `${h}h${String(m).padStart(2, "0")}m` : `${m}m`;
-}
-async function loadUsage() {
-  const list = await invoke<Usage[]>("plan_usage").catch(() => []);
-  const box = $("usage");
-  box.replaceChildren();
-  for (const u of list) {
-    if (u.error || !u.windows.length) continue;
-    const p = el("span", "p");
-    p.append(el("span", u.provider, "✻"));
-    for (const w of u.windows) {
-      const passed = w.resetsAt != null && w.resetsAt * 1000 < Date.now();
-      const used = passed ? 0 : Math.round(w.used);
-      p.append(el("span", "", w.label), el("span", pct(used), `${used}%`), el("span", "muted", until(w.resetsAt)));
-    }
-    p.title = u.provider === "claude" ? "Uso del plan de Claude" : "Uso del plan de Codex";
-    box.append(p);
-  }
-}
-
 listen<{ id: string; data: string }>("output", (e) => {
   terms.get(e.payload.id)?.term.write(b64(e.payload.data));
 });
 listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e) => {
   const t = termFor(e.payload.id);
   t.term.reset();
-  if (view === "board" || e.payload.id !== activeTab) t.term.resize(e.payload.cols, e.payload.rows);
-  t.term.write(b64(e.payload.data), () => {
-    if (view === "board") {
-      const screen = t.box.parentElement;
-      if (screen) scaleInto(t, screen);
-    }
-  });
+  if (e.payload.id !== activeTab) t.term.resize(e.payload.cols, e.payload.rows);
+  t.term.write(b64(e.payload.data));
 });
 listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
 listen<{ id: string; state: AgentState }>("agent", (e) => {
   agents.set(e.payload.id, e.payload.state);
   renderTree();
-  if (view === "board") renderBoard();
-  else renderTabs();
+  renderTabs();
+  updateStatus();
 });
 listen<string>("daemon-error", (e) => toast(e.payload));
 listen("gone", () => {
@@ -1321,7 +1318,7 @@ setInterval(() => {
   if (document.hasFocus()) invoke("refresh").catch(() => {});
 }, 4000);
 setInterval(() => {
-  if (document.hasFocus() && view === "ws") refreshGit();
+  if (document.hasFocus()) refreshGit();
 }, 3000);
 window.addEventListener("focus", () => {
   reload();
@@ -1329,12 +1326,9 @@ window.addEventListener("focus", () => {
 });
 setInterval(loadUsage, 5 * 60 * 1000);
 
+loadSettings().then(drawSide);
 reload().then(() => {
-  const sv = localStorage.getItem("sideView") as SideView | null;
-  if (sv && sv !== "changes" && !$("ws-view").classList.contains("no-side")) {
-    sideView(sv);
-    terms.get(activeTab ?? "")?.term.focus();
-  }
+  if (!sideHidden() && curSide === "explorer") loadFiles();
   refreshGit();
   loadUsage();
 });

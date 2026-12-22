@@ -19,6 +19,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod settings;
+
 /// What the backend keeps between commands.
 struct Backend {
     client: Mutex<Option<Client>>,
@@ -685,7 +687,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
-            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect
+            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            settings::get_settings, settings::set_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deck");
