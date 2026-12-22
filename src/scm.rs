@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use serde_json::{Value, json};
 
 use crate::git::git_in;
 use crate::side::{ChangeSection, GitMark};
@@ -94,6 +95,98 @@ fn discard(dir: &Path, trash: &Path, path: &str, section: ChangeSection, mark: G
     }
 }
 
+// ── history ──────────────────────────────────────────────────────────────
+
+/// A commit id from the page: hex only, so it can't be read as an option.
+pub fn commit_id(s: &str) -> Result<&str> {
+    if (4..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        Ok(s)
+    } else {
+        bail!(trf!("invalid commit: {s}", "commit no válido: {s}"))
+    }
+}
+
+/// `limit` commits of HEAD's history after the first `skip`, newest first.
+pub fn log(dir: &Path, skip: usize, limit: usize) -> Result<Value> {
+    if !has_head(dir) {
+        return Ok(json!([]));
+    }
+    let out = git_in(
+        dir,
+        &[
+            "log",
+            "--no-color",
+            &format!("--skip={skip}"),
+            &format!("-n{}", limit.clamp(1, 500)),
+            "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%ar%x00%D%x00%P%x00%s%x00%b%x1e",
+            "HEAD",
+        ],
+    )?;
+    let list: Vec<Value> = out
+        .split('\x1e')
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').splitn(10, '\0').collect();
+            if f.len() < 10 {
+                return None;
+            }
+            Some(json!({
+                "hash": f[0],
+                "short": f[1],
+                "author": f[2],
+                "email": f[3],
+                "time": f[4].parse::<i64>().unwrap_or(0),
+                "date": f[5],
+                "refs": f[6].split(", ").filter(|r| !r.is_empty()).collect::<Vec<_>>(),
+                "parents": f[7].split(' ').filter(|p| !p.is_empty()).count(),
+                "subject": f[8],
+                "body": f[9].trim(),
+            }))
+        })
+        .collect();
+    Ok(json!(list))
+}
+
+/// The files one commit changed (against its first parent), with +/− lines.
+pub fn commit_files(dir: &Path, hash: &str) -> Result<Value> {
+    let hash = commit_id(hash)?;
+    let status = git_in(dir, &["diff-tree", "--no-commit-id", "-r", "-M", "--root", "--name-status", "-z", hash])?;
+    let nums = git_in(dir, &["diff-tree", "--no-commit-id", "-r", "-M", "--root", "--numstat", "-z", hash]).unwrap_or_default();
+    // numstat -z: "add\tdel\tpath\0" or, for renames, "add\tdel\t\0old\0new\0".
+    let mut counts = std::collections::HashMap::new();
+    let mut it = nums.split('\0');
+    while let Some(head) = it.next() {
+        let mut p = head.splitn(3, '\t');
+        let (Some(a), Some(d), Some(path)) = (p.next(), p.next(), p.next()) else { continue };
+        let path = if path.is_empty() {
+            it.next();
+            it.next().unwrap_or("")
+        } else {
+            path
+        };
+        counts.insert(path.to_string(), (a.parse::<u64>().ok(), d.parse::<u64>().ok()));
+    }
+    let mut out = Vec::new();
+    let mut it = status.split('\0').filter(|s| !s.is_empty());
+    while let Some(code) = it.next() {
+        let letter = &code[..1];
+        let (orig, path) = if letter == "R" || letter == "C" {
+            let o = it.next().unwrap_or("");
+            (Some(o), it.next().unwrap_or(""))
+        } else {
+            (None, it.next().unwrap_or(""))
+        };
+        let (added, removed) = counts.get(path).copied().unwrap_or((None, None));
+        let mark = match letter {
+            "A" | "C" => "A",
+            "D" => "D",
+            "R" => "R",
+            _ => "M",
+        };
+        out.push(json!({ "path": path, "orig": orig, "mark": mark, "added": added, "removed": removed }));
+    }
+    Ok(json!(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +265,33 @@ mod tests {
 
         assert!(run(&r, &t, &discard("../fuera", ChangeSection::Untracked, GitMark::Untracked)).is_err());
         assert!(run(&r, &t, &discard("a.txt", ChangeSection::Conflicts, GitMark::Conflict)).is_err());
+    }
+
+    #[test]
+    fn history_and_commit_files() {
+        let d = TempDir::new();
+        let (r, _) = setup(&d);
+        std::fs::write(r.join("a.txt"), "uno\ndos\n").unwrap();
+        std::fs::rename(r.join("b.txt"), r.join("c.txt")).unwrap();
+        sh(&r, &["add", "-A"]);
+        sh(&r, &["commit", "-q", "-m", "segundo\n\ncuerpo"]);
+        let l = log(&r, 0, 10).unwrap();
+        let l = l.as_array().unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0]["subject"], "segundo");
+        assert_eq!(l[0]["body"], "cuerpo");
+        assert_eq!(log(&r, 1, 10).unwrap().as_array().unwrap().len(), 1);
+        let h = l[0]["hash"].as_str().unwrap();
+        let f = commit_files(&r, h).unwrap();
+        let f = f.as_array().unwrap();
+        let a = f.iter().find(|x| x["path"] == "a.txt").unwrap();
+        assert_eq!((a["mark"].as_str(), a["added"].as_u64(), a["removed"].as_u64()), (Some("M"), Some(1), Some(0)));
+        let c = f.iter().find(|x| x["path"] == "c.txt").unwrap();
+        assert_eq!((c["mark"].as_str(), c["orig"].as_str()), (Some("R"), Some("b.txt")));
+        // Root commit: everything added.
+        let root = commit_files(&r, l[1]["hash"].as_str().unwrap()).unwrap();
+        assert!(root.as_array().unwrap().iter().all(|x| x["mark"] == "A"));
+        assert!(commit_files(&r, "--output=x").is_err());
+        assert!(commit_id("abc").is_err() && commit_id("abcd").is_ok());
     }
 }

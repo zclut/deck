@@ -5,8 +5,7 @@
 //! testable; `next_after` converts from and to Unix time with the system's
 //! time zone (`localtime_r` / `mktime`).
 
-use deck::i18n::tr;
-use deck::trf;
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 
 /// A parsed cron expression: one bit per allowed value.

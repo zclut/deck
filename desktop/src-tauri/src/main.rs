@@ -28,7 +28,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod settings;
 mod automation;
-mod cron;
 mod integrations;
 
 /// What the backend keeps between commands.

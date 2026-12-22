@@ -5,19 +5,23 @@
 pub mod i18n;
 pub mod agents;
 pub mod app;
+pub mod automation;
 pub mod client;
 pub mod config;
+pub mod cron;
 pub mod daemon;
 pub mod dialog;
 #[cfg(test)]
 pub mod fake;
 pub mod git;
 pub mod hooks;
+pub mod integrations;
 pub mod vimrc;
 pub mod input;
 // Model variants for later milestones (agents, git status) are not built yet.
 #[allow(dead_code)]
 pub mod model;
+pub mod models;
 pub mod mouse;
 pub mod palette;
 pub mod protocol;
