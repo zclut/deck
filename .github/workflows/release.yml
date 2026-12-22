@@ -1,9 +1,11 @@
-# Push a tag like v0.2.0 to build deck for macOS and Linux and publish a
-# GitHub release with the binaries. install.sh downloads them from there.
+# Every push to main builds and tests deck on macOS and Linux. Pushing a tag
+# like v0.2.0 also publishes a GitHub release with the binaries, which
+# install.sh downloads.
 name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -17,16 +19,16 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -35,7 +37,12 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
-          cargo test --locked
+          set -o pipefail
+          cargo test --locked 2>&1 | tee test.log || {
+            # Failures as annotations, readable without signing in.
+            grep -E "^test .* FAILED|panicked at|left:|right:|^error" test.log | head -40 | sed 's/^/::error::/'
+            exit 1
+          }
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
