@@ -106,17 +106,18 @@ function form(b: Bot, close: () => void): HTMLElement {
   const head = el("div", "modal-head");
   head.append(el("span", "grow", b.id ? "Editar bot" : "Nuevo bot"), button("✕", "Cerrar (Esc)", close));
   const body = el("div", "auto-form bot-body");
-  body.append(el("p", "f-hint", "Un bot guarda un agente con un prompt concreto. Ejecútalo con un clic o prográmalo en Automations."));
   const name = input(b.name, "Revisor de PR");
   name.oninput = () => (b.name = name.value);
-  body.append(field("Nombre", name));
+
   const usable = integrations.filter((i) => i.command.trim() || i.id === b.agent);
   const agent = select(usable.map((i) => [i.id, i.name + (i.found === false ? " (no encontrado)" : "")]), b.agent);
   const agentRow = el("div", "f-inline");
   agentRow.append(agent, button("⚙", "Configurar agentes", () => openAgentsEditor(b.agent)));
-  body.append(field("Agente", agentRow));
+  const top = el("div", "bot-grid");
+  top.append(field("Nombre", name), field("Agente", agentRow));
+  body.append(top);
   const prompt = el("textarea");
-  prompt.rows = 6;
+  prompt.rows = 4;
   prompt.value = b.prompt;
   prompt.placeholder = "Revisa los cambios sin commitear y sugiere mejoras…";
   prompt.oninput = () => (b.prompt = prompt.value);
@@ -147,9 +148,9 @@ function form(b: Bot, close: () => void): HTMLElement {
   prompt.addEventListener("input", showPreview);
   drawArgs();
   body.append(argsBox, preview);
-  const ws = select([["", "Workspace actual (el que esté abierto)"], ...ctx.workspaces().map((w) => [w.path, w.label] as [string, string])], b.workspace ?? "");
+  const ws = select([["", "El que esté abierto"], ...ctx.workspaces().map((w) => [w.path, w.label] as [string, string])], b.workspace ?? "");
   ws.onchange = () => (b.workspace = ws.value || null);
-  body.append(field("Workspace", ws));
+  top.append(field("Workspace", ws));
   const row = el("div", "modal-foot");
   row.append(
     el("span", "grow"),

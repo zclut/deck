@@ -56,3 +56,34 @@ pub fn folder_add(b: State<Backend>, project: usize, path: PathBuf) -> Res<Strin
     b.save(&projects, active)?;
     Ok(ws)
 }
+
+/// New worktree workspace on `branch` for the folder whose repo is `repo`.
+/// An existing branch is checked out; a new one starts at `base`.
+/// Returns the new workspace's path.
+#[tauri::command]
+pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: String, base: String) -> Res<String> {
+    let branch = branch.trim().to_string();
+    if branch.is_empty() {
+        return Err("pon el nombre de la rama".into());
+    }
+    let base = if base.trim().is_empty() { "HEAD".to_string() } else { base.trim().to_string() };
+    let (r, br, bs) = (repo.clone(), branch.clone(), base.clone());
+    let path = tauri::async_runtime::spawn_blocking(move || deck::git::add_worktree(&r, &br, &bs))
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("{e:#}"))?;
+    let ws = state::new_workspace(&path, deck::model::WorkspaceKind::Worktree { branch, base });
+    let (mut projects, _) = b.load()?;
+    let mut at = None;
+    for (pi, p) in projects.iter_mut().enumerate() {
+        if let Some(f) = p.folders.iter_mut().find(|f| f.repo_path == repo) {
+            f.workspaces.push(ws);
+            p.collapsed = false;
+            at = Some(pi);
+            break;
+        }
+    }
+    let active = at.ok_or("folder not found")?;
+    b.save(&projects, active)?;
+    Ok(path.display().to_string())
+}
