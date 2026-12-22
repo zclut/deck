@@ -248,7 +248,11 @@ function renderTree() {
       e.stopPropagation();
       addFolder(pi);
     };
-    head.append(addF);
+    head.append(addF, moreBtn((x, y) => projectMenu(x, y, pi, head)));
+    head.oncontextmenu = (e) => {
+      e.preventDefault();
+      projectMenu(e.clientX, e.clientY, pi, head);
+    };
     const waiting = p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((t) => agentOf(t) === "waiting")));
     if (waiting) head.append(el("span", "dot waiting"));
     head.onclick = () => {
@@ -267,7 +271,12 @@ function renderTree() {
           e.stopPropagation();
           openNewWorkspace(f.path);
         };
-        fr.append(nw);
+        const fi = p.folders.indexOf(f);
+        fr.append(nw, moreBtn((x, y) => folderMenu(x, y, pi, fi, fr)));
+        fr.oncontextmenu = (e) => {
+          e.preventDefault();
+          folderMenu(e.clientX, e.clientY, pi, fi, fr);
+        };
         fr.title = f.path;
         box.append(fr);
         for (const w of f.workspaces) {
@@ -297,6 +306,124 @@ function renderTree() {
     empty.onclick = () => addProject();
     root.append(empty);
   }
+}
+
+/// The "⋯" of a sidebar row; `open` gets where to show its menu.
+function moreBtn(open: (x: number, y: number) => void): HTMLElement {
+  const b = el("button", "row-btn more", "⋯");
+  b.title = "Más opciones";
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const r = b.getBoundingClientRect();
+    open(r.left, r.bottom + 2);
+  };
+  return b;
+}
+
+/// A menu at (x, y) in the shared context-menu popup.
+function popMenu(x: number, y: number, entries: ([string, () => void, string?] | null)[]) {
+  const m = $("ctx");
+  m.replaceChildren();
+  for (const e of entries) {
+    if (!e) {
+      m.append(el("div", "fo-sep"));
+      continue;
+    }
+    const [label, fn, cls] = e;
+    const it = el("div", "item" + (cls ? " " + cls : ""));
+    it.append(el("span", "", label));
+    it.onclick = () => {
+      m.hidden = true;
+      fn();
+    };
+    m.append(it);
+  }
+  m.hidden = false;
+  m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - m.offsetHeight - 4)}px`;
+}
+
+/// Edit a row's name in place: ⏎ saves, Esc or leaving cancels.
+function renameInline(row: HTMLElement, current: string, save: (name: string) => Promise<void>) {
+  const label = row.querySelector<HTMLElement>(".grow");
+  if (!label) return;
+  const input = el("input", "row-edit") as HTMLInputElement;
+  input.value = current;
+  input.spellcheck = false;
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (ok: boolean) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (ok && name && name !== current) {
+      try {
+        await save(name);
+      } catch (e) {
+        toast(e);
+      }
+    }
+    await reload();
+  };
+  input.onclick = (e) => e.stopPropagation();
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") finish(true);
+    else if (e.key === "Escape") finish(false);
+  };
+  input.onblur = () => finish(true);
+}
+
+function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
+  const p = tree.projects[pi];
+  if (!p) return;
+  popMenu(x, y, [
+    ["Renombrar", () => renameInline(row, p.name, async (name) => {
+      await invoke("project_rename", { index: pi, name });
+      if (collapsed.delete(p.name)) collapsed.add(name);
+      localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+    })],
+    ["Añadir carpeta…", () => addFolder(pi)],
+    ["Nuevo workspace…", () => openNewWorkspace(p.folders[0]?.path)],
+    null,
+    ["Quitar proyecto de Deck…", async () => {
+      const alive = p.folders.flatMap((f) => f.workspaces).flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
+      const extra = alive ? ` Se cerrarán ${alive} consola(s) abierta(s).` : "";
+      if (!(await confirmBox(`¿Quitar «${p.name}» de Deck? Sus carpetas siguen en el disco.${extra}`, "Quitar"))) return;
+      try {
+        await invoke("project_remove", { index: pi });
+        await reload();
+        toast(`«${p.name}» quitado de Deck`);
+      } catch (e) {
+        toast(e);
+      }
+    }, "danger"],
+  ]);
+}
+
+function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLElement) {
+  const f = tree.projects[pi]?.folders[fi];
+  if (!f) return;
+  popMenu(x, y, [
+    ["Nuevo workspace…", () => openNewWorkspace(f.path)],
+    ["Renombrar", () => renameInline(row, f.name, (name) => invoke("folder_rename", { project: pi, folder: fi, name }))],
+    ["Mostrar en Finder", () => invoke("reveal", { path: f.path }).catch(toast)],
+    ["Copiar ruta", () => copy(f.path)],
+    null,
+    ["Quitar carpeta del proyecto…", async () => {
+      const alive = f.workspaces.flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
+      const extra = alive ? ` Se cerrarán ${alive} consola(s) abierta(s).` : "";
+      if (!(await confirmBox(`¿Quitar «${f.name}» del proyecto? La carpeta y sus worktrees siguen en el disco.${extra}`, "Quitar"))) return;
+      try {
+        await invoke("folder_remove", { project: pi, folder: fi });
+        await reload();
+      } catch (e) {
+        toast(e);
+      }
+    }, "danger"],
+  ]);
 }
 
 function selectWs(path: string) {

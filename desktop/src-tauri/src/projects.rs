@@ -87,3 +87,66 @@ pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: Stri
     b.save(&projects, active)?;
     Ok(path.display().to_string())
 }
+
+/// Rename project `index` (only its name in deck).
+#[tauri::command]
+pub fn project_rename(b: State<Backend>, index: usize, name: String) -> Res<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("el nombre no puede estar vacío".into());
+    }
+    let (mut projects, active) = b.load()?;
+    projects.get_mut(index).ok_or("project not found")?.name = name.to_string();
+    b.save(&projects, active)
+}
+
+/// Forget project `index` and stop its consoles. Nothing on disk changes.
+#[tauri::command]
+pub fn project_remove(b: State<Backend>, index: usize) -> Res<()> {
+    let (mut projects, active) = b.load()?;
+    if index >= projects.len() {
+        return Err("project not found".into());
+    }
+    if projects.len() == 1 {
+        return Err("es el único proyecto: crea otro antes de quitarlo".into());
+    }
+    let gone = projects.remove(index);
+    for t in gone.folders.iter().flat_map(|f| &f.workspaces).flat_map(|w| &w.tabs) {
+        crate::kill_tab(&b, &t.id)?;
+    }
+    let active = if active > index { active - 1 } else { active.min(projects.len() - 1) };
+    b.save(&projects, active)
+}
+
+/// Rename folder `folder` of project `project` (only its name in deck).
+#[tauri::command]
+pub fn folder_rename(b: State<Backend>, project: usize, folder: usize, name: String) -> Res<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("el nombre no puede estar vacío".into());
+    }
+    let (mut projects, active) = b.load()?;
+    let f = projects.get_mut(project).and_then(|p| p.folders.get_mut(folder)).ok_or("folder not found")?;
+    f.name = name.to_string();
+    b.save(&projects, active)
+}
+
+/// Take folder `folder` out of project `project` and stop its consoles.
+/// The folder and its worktrees stay on disk.
+#[tauri::command]
+pub fn folder_remove(b: State<Backend>, project: usize, folder: usize) -> Res<()> {
+    let (mut projects, active) = b.load()?;
+    let p = projects.get_mut(project).ok_or("project not found")?;
+    if folder >= p.folders.len() {
+        return Err("folder not found".into());
+    }
+    if p.folders.len() == 1 {
+        return Err("es la única carpeta del proyecto: quita el proyecto entero".into());
+    }
+    let gone = p.folders.remove(folder);
+    p.selected = 0;
+    for t in gone.workspaces.iter().flat_map(|w| &w.tabs) {
+        crate::kill_tab(&b, &t.id)?;
+    }
+    b.save(&projects, active)
+}

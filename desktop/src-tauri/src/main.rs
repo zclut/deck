@@ -339,12 +339,18 @@ pub(crate) fn push_tab(b: &Backend, path: &std::path::Path, base: &str, kind: Ta
     Ok(id)
 }
 
+/// Stop a tab's process, if it has one.
+pub(crate) fn kill_tab(b: &Backend, id: &str) -> Res<()> {
+    if b.sessions.lock().unwrap().remove(id).is_some() {
+        b.send(&Request::Kill { id: id.to_string() })?;
+    }
+    Ok(())
+}
+
 /// Stop a tab's process and forget the tab.
 #[tauri::command]
 fn close_tab(b: State<Backend>, id: String) -> Res<()> {
-    if b.sessions.lock().unwrap().remove(&id).is_some() {
-        b.send(&Request::Kill { id: id.clone() })?;
-    }
+    kill_tab(&b, &id)?;
     let (mut projects, active) = b.load()?;
     for w in projects.iter_mut().flat_map(|p| &mut p.folders).flat_map(|f| &mut f.workspaces) {
         if let Some(i) = w.tabs.iter().position(|t| t.id == id) {
@@ -731,7 +737,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create,
+            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_remove,
+            projects::folder_rename, projects::folder_remove,
             models::agent_models,
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::set_settings,
