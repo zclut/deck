@@ -361,3 +361,9 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .md th, .md td { padding: 6px 12px; border: 1px solid var(--line); }
 .md th { font-weight: 600; background: var(--bg-2, #1b1b1b); }
 .md tr:nth-child(2n) td { background: rgba(255,255,255,.02); }
+.pv-seg { flex: none; padding: 2px; }
+.pv-seg button { flex: none; height: 22px; padding: 0 10px; font-size: 12px; }
+.pv-dirty { color: var(--warn); font-size: 12px; }
+.pv-markdown.pv-code .pv-body { padding: 0; }
+.pv-src { display: block; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 20px 28px; border: 0; border-radius: 0; resize: none; outline: none;
+  background: var(--bg); color: var(--text); font: 13px/1.6 var(--mono); tab-size: 2; white-space: pre-wrap; }

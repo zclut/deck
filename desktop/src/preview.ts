@@ -25,8 +25,6 @@ export function previewKind(path: string): PreviewKind | null {
 export interface PreviewHost {
   /// Open another file (a relative link in Markdown), by absolute path.
   open(abs: string): void;
-  /// Edit the file in the editor tab.
-  edit(abs: string): void;
   /// Open an http(s) link in the browser.
   external(url: string): void;
   toast(e: unknown): void;
@@ -92,19 +90,114 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
     f.src = src(abs);
     body.append(f);
   } else if (kind === "markdown") {
-    const edit = el("button", "", "Editar");
-    edit.onclick = () => h.edit(abs);
+    const st = mdState(abs);
+    const seg = el("div", "segc pv-seg");
+    const viewB = el("button", "", "Vista");
+    const codeB = el("button", "", "Código");
+    viewB.type = codeB.type = "button";
+    seg.append(viewB, codeB);
+    const dirty = el("span", "pv-dirty", "● sin guardar");
+    const saveB = el("button", "", "Guardar");
+    saveB.title = "Guardar (⌘S)";
     const reloadBtn = el("button", "", "↻");
-    reloadBtn.title = "Volver a leer el fichero";
-    reloadBtn.onclick = () => renderPreview(host, abs, h);
-    bar.append(reloadBtn, edit);
-    try {
-      const text = await invoke<string>("read_text", { path: abs });
-      body.append(markdown(text, abs, h));
-    } catch (e) {
-      body.append(el("div", "pv-err", String(e)));
+    reloadBtn.title = "Volver a leer el fichero (descarta lo no guardado)";
+    bar.append(dirty, saveB, reloadBtn, seg);
+
+    const sync = () => {
+      const changed = st.draft != null && st.draft !== st.base;
+      dirty.hidden = !changed;
+      saveB.hidden = !changed;
+      viewB.classList.toggle("on", st.mode === "view");
+      codeB.classList.toggle("on", st.mode === "code");
+      page.classList.toggle("pv-code", st.mode === "code");
+    };
+    const save = async () => {
+      if (st.draft == null || st.draft === st.base) return;
+      try {
+        await invoke("write_text", { path: abs, text: st.draft, base: st.base });
+        st.base = st.draft;
+        st.draft = null;
+        sync();
+      } catch (e) {
+        h.toast(e);
+      }
+    };
+    const show = () => {
+      const text = st.draft ?? st.base ?? "";
+      if (st.mode === "view") {
+        body.replaceChildren(markdown(text, abs, h));
+      } else {
+        const ta = el("textarea", "pv-src") as HTMLTextAreaElement;
+        ta.spellcheck = false;
+        ta.value = text;
+        ta.oninput = () => {
+          st.draft = ta.value;
+          sync();
+        };
+        ta.onkeydown = (e) => {
+          if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            save();
+          } else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            document.execCommand("insertText", false, "  ");
+          }
+        };
+        body.replaceChildren(ta);
+        ta.focus();
+        ta.setSelectionRange(0, 0);
+      }
+      sync();
+    };
+    viewB.onclick = () => {
+      st.mode = "view";
+      show();
+    };
+    codeB.onclick = () => {
+      st.mode = "code";
+      show();
+    };
+    saveB.onclick = save;
+    reloadBtn.onclick = () => {
+      st.base = null;
+      st.draft = null;
+      renderPreview(host, abs, h);
+    };
+    if (st.base == null) {
+      try {
+        st.base = await invoke<string>("read_text", { path: abs });
+      } catch (e) {
+        body.append(el("div", "pv-err", String(e)));
+        return;
+      }
     }
+    show();
   }
+}
+
+/// Per Markdown file: the mode shown, the text read from disk and any
+/// unsaved edit (kept while its tab is open).
+interface MdState {
+  mode: "view" | "code";
+  base: string | null;
+  draft: string | null;
+}
+const mdStates = new Map<string, MdState>();
+function mdState(abs: string): MdState {
+  let s = mdStates.get(abs);
+  if (!s) mdStates.set(abs, (s = { mode: "view", base: null, draft: null }));
+  return s;
+}
+/// Whether `abs` has edits not saved.
+export function previewDirty(abs: string): boolean {
+  const s = mdStates.get(abs);
+  return !!s && s.draft != null && s.draft !== s.base;
+}
+/// Forget a closed preview's state.
+export function forgetPreview(abs: string) {
+  mdStates.delete(abs);
 }
 
 function markdown(text: string, file: string, h: PreviewHost): HTMLElement {

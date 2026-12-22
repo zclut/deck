@@ -19,7 +19,7 @@ import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
 import { installDropdowns } from "./dropdown";
-import { previewKind, renderPreview } from "./preview";
+import { forgetPreview, previewDirty, previewKind, renderPreview } from "./preview";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -1148,7 +1148,6 @@ function openPreview(ws: string, rel: string) {
       render: (host) =>
         renderPreview(host, abs, {
           open: (other) => (previewKind(other) ? openPreview(ws, other) : openInEditor(ws, relTo(ws, other))),
-          edit: (file) => openInEditor(ws, relTo(ws, file)),
           external: (url) => invoke("open_file", { path: url }).catch(toast),
           toast,
         }),
@@ -1602,7 +1601,9 @@ function openPage(id: string) {
   renderTabs();
 }
 
-function closePage(id: string) {
+async function closePage(id: string) {
+  if (id.startsWith("pv:") && previewDirty(id.slice(3)) && !(await confirmBox("Hay cambios sin guardar en este fichero. ¿Cerrar y descartarlos?", "Descartar"))) return;
+  if (id.startsWith("pv:")) forgetPreview(id.slice(3));
   const i = openPages.indexOf(id);
   if (i >= 0) openPages.splice(i, 1);
   const ph = $("page-host");

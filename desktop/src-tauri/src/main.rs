@@ -371,6 +371,26 @@ fn read_text(path: PathBuf) -> Res<String> {
     std::fs::read_to_string(&path).map_err(err)
 }
 
+/// Save `text` to the file at `path`, only if it still holds `base` (what
+/// the page read): a file changed meanwhile (an agent, another editor) is
+/// not overwritten.
+#[tauri::command]
+fn write_text(path: PathBuf, text: String, base: String) -> Res<()> {
+    let now = std::fs::read_to_string(&path).map_err(err)?;
+    if now != base {
+        return Err("el fichero cambió fuera de Deck: vuelve a leerlo (↻) antes de guardar".into());
+    }
+    let tmp = path.with_file_name(format!(".{}.deck-tmp", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    std::fs::write(&tmp, &text).map_err(err)?;
+    if let Ok(meta) = std::fs::metadata(&path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        err(e)
+    })
+}
+
 /// Errors of the page, printed where `cargo tauri dev` runs (debug builds).
 #[tauri::command]
 fn dev_log(msg: String) {
@@ -745,7 +765,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, select_tab, git_status, stage, commit,
+            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_remove,
             projects::folder_rename, projects::folder_remove,
