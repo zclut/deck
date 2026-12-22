@@ -113,6 +113,12 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 .tab .x:hover { opacity: 1; background: var(--bg-3); }
 .ico { font-family: var(--mono); font-size: 12px; }
 #new-tab { margin-bottom: 4px; }
+#cmd-btn { margin: 0 6px 4px 0; display: grid; place-items: center; color: var(--text-3); }
+#cmd-btn:hover, #cmd-btn.on { color: var(--text); }
+.cmd-form { display: flex; flex-direction: column; gap: 6px; padding: 6px; width: 300px; }
+.cmd-form .row-btns { display: flex; gap: 6px; justify-content: flex-end; }
+#menu .item .run { font: 11px var(--mono); color: var(--text-3); margin-left: auto; max-width: 160px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tabbar .spacer { flex: 1; align-self: stretch; }
 .tab .ico svg { width: 14px; height: 14px; vertical-align: -2px; }
 

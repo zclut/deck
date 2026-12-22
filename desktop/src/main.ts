@@ -425,10 +425,109 @@ async function newTab(label: string) {
   }
 }
 
+// ── saved commands (config.toml's [[command]], shared with the TUI) ─────
+
+interface SavedCmd { name: string; run: string; origin: "global" | "project" | "repo" }
+
+async function runCommand(name: string) {
+  if (!activeWs) return;
+  try {
+    activeTab = await invoke<string>("command_tab", { path: activeWs, name });
+    await reload();
+  } catch (e) {
+    toast(e);
+  }
+}
+
+function placeMenu(m: HTMLElement, anchor: HTMLElement) {
+  m.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  m.style.top = `${r.bottom + 4}px`;
+  m.style.left = `${Math.max(8, r.right - m.offsetWidth)}px`;
+}
+
+async function commandsMenu(anchor: HTMLElement) {
+  if (!activeWs) return toast("Elige un workspace primero");
+  const m = $("menu");
+  let list: SavedCmd[] = [];
+  let warning: string | null = null;
+  try {
+    ({ commands: list, warning } = await invoke<{ commands: SavedCmd[]; warning: string | null }>("commands_list", { path: activeWs }));
+  } catch (e) {
+    toast(e);
+  }
+  m.replaceChildren();
+  const ORIGIN = { global: "", project: "proyecto", repo: ".deck.toml" };
+  for (const c of list) {
+    const it = el("div", "item");
+    it.title = c.run;
+    it.append(el("span", "ico muted", "›"), el("span", "", c.name));
+    if (ORIGIN[c.origin]) it.append(el("span", "sub", ORIGIN[c.origin]));
+    it.append(el("span", "run", c.run));
+    it.onclick = () => {
+      m.hidden = true;
+      runCommand(c.name);
+    };
+    m.append(it);
+  }
+  if (!list.length) m.append(el("div", "sep", "Sin comandos guardados"));
+  if (warning) m.append(el("div", "sep", warning));
+  m.append(el("div", "sep"));
+  const add = el("div", "item");
+  add.append(el("span", "ico muted", "+"), el("span", "", "Nuevo comando…"));
+  add.onclick = (e) => {
+    e.stopPropagation();
+    commandForm(anchor);
+  };
+  m.append(add);
+  placeMenu(m, anchor);
+}
+
+function commandForm(anchor: HTMLElement) {
+  const m = $("menu");
+  m.replaceChildren();
+  const f = el("div", "cmd-form");
+  const name = el("input") as HTMLInputElement;
+  name.placeholder = "Nombre (p. ej. tests)";
+  const run = el("input") as HTMLInputElement;
+  run.placeholder = "Comando (p. ej. cargo test)";
+  run.spellcheck = name.spellcheck = false;
+  const save = el("button", "primary", "Guardar y ejecutar");
+  const cancel = el("button", "", "Cancelar");
+  const go = async () => {
+    if (!name.value.trim() || !run.value.trim()) return toast("Pon nombre y comando");
+    try {
+      await invoke("command_add", { name: name.value, run: run.value });
+      m.hidden = true;
+      runCommand(name.value.trim());
+    } catch (e) {
+      toast(e);
+    }
+  };
+  save.onclick = go;
+  cancel.onclick = () => (m.hidden = true);
+  for (const i of [name, run])
+    i.onkeydown = (e) => {
+      if (e.key === "Enter") go();
+      else if (e.key === "Escape") m.hidden = true;
+      e.stopPropagation();
+    };
+  const btns = el("div", "row-btns");
+  btns.append(cancel, save);
+  f.append(el("div", "sep", "Se guarda en config.toml para todos los proyectos"), name, run, btns);
+  m.append(f);
+  placeMenu(m, anchor);
+  name.focus();
+}
+
+$("cmd-btn").onclick = (e) => {
+  e.stopPropagation();
+  commandsMenu($("cmd-btn"));
+};
+
 async function closeTab(id: string) {
   const info = findTab(id);
   if (!info) return;
-  if (info.t.status === "running" && !(await confirmBox(`¿Cerrar «${info.t.name}»? Su proceso se detiene.`))) return;
   try {
     await invoke("close_tab", { id });
     const t = terms.get(id);

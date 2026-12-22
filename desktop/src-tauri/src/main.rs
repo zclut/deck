@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod commands;
 mod fileops;
 mod scm_cmds;
 
@@ -296,18 +297,23 @@ fn new_tab(b: State<Backend>, path: PathBuf, label: String) -> Res<String> {
         .into_iter()
         .find(|t| t.label == label)
         .ok_or("unknown template")?;
+    push_tab(&b, &path, &template.label, template.kind, template.launch)
+}
+
+/// Add a tab named after `base` (made unique) to the workspace at `path`.
+pub(crate) fn push_tab(b: &Backend, path: &std::path::Path, base: &str, kind: TabKind, launch: deck::model::Launch) -> Res<String> {
     let (mut projects, active) = b.load()?;
     let ws = projects
         .iter_mut()
         .flat_map(|p| &mut p.folders)
         .flat_map(|f| &mut f.workspaces)
-        .find(|w| w.path == path)
+        .find(|w| w.path.as_path() == path)
         .ok_or("workspace not found")?;
     let taken = |n: &str| ws.tabs.iter().any(|t| t.name == n);
-    let name = if taken(&template.label) {
-        (2..).map(|i| format!("{}·{i}", template.label)).find(|n| !taken(n)).unwrap_or_default()
+    let name = if taken(base) {
+        (2..).map(|i| format!("{base}·{i}")).find(|n| !taken(n)).unwrap_or_default()
     } else {
-        template.label.clone()
+        base.to_string()
     };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -317,8 +323,8 @@ fn new_tab(b: State<Backend>, path: PathBuf, label: String) -> Res<String> {
     ws.tabs.push(Tab {
         id: id.clone(),
         name,
-        kind: template.kind,
-        launch: template.launch,
+        kind,
+        launch,
         status: TabStatus::NotStarted,
         activity: Activity::Idle,
         unseen: false,
@@ -697,6 +703,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
