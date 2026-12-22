@@ -772,6 +772,11 @@ impl Ui {
                         self.app.say(format!("{e:#}"));
                     }
                 }
+                Effect::LoadMarkdown { rel } => {
+                    let path = state::expand_home(&self.app.active_ws().path).join(&rel);
+                    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", rel.display()));
+                    self.app.open_markdown(rel, text);
+                }
                 Effect::OpenDefault { rel } => {
                     let path = state::expand_home(&self.app.active_ws().path).join(rel);
                     if let Err(e) = files::open_default(&path) {
@@ -871,6 +876,11 @@ impl Ui {
                     }
                     Err(e) => self.app.say(format!("{e:#}")),
                 },
+                Effect::LoadBranches { repo } => {
+                    // Not a repo (or no git): the base is typed by hand.
+                    let list = git::branches(&state::expand_home(&repo)).unwrap_or_default();
+                    self.app.branches_loaded(&repo, list);
+                }
                 Effect::CreateWorkspace { repo, branch, base } => {
                     let tx = self.tx.clone();
                     thread::spawn(move || {

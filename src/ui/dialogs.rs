@@ -151,10 +151,16 @@ pub fn new_tab(f: &mut Frame, form: &NewTabForm) {
     set_cursor(f, inner, cursor);
 }
 
-pub fn rename(f: &mut Frame, input: &TextInput) {
+pub fn rename(f: &mut Frame, target: crate::app::RenameTarget, input: &TextInput) {
+    use crate::app::RenameTarget;
     let area = centered(f.area(), 44, 5);
     f.render_widget(Clear, area);
-    let block = frame(crate::i18n::tr("rename tab", "renombrar tab"), theme::ACCENT);
+    let title = match target {
+        RenameTarget::Tab => crate::i18n::tr("rename tab", "renombrar tab"),
+        RenameTarget::Project(_) => crate::i18n::tr("rename project", "renombrar proyecto"),
+        RenameTarget::Folder { .. } => crate::i18n::tr("rename folder", "renombrar carpeta"),
+    };
+    let block = frame(title, theme::ACCENT);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let (l, col) = input_line(input, true, inner.width);
@@ -327,7 +333,9 @@ fn tilde(p: &Path) -> String {
 
 pub fn new_workspace(f: &mut Frame, form: &NewWorkspaceForm, repo: &Path, folder: &str) {
     let err = u16::from(form.error.is_some());
-    let area = centered(f.area(), 64, 10 + err);
+    let list = !form.branches.is_empty();
+    let rows = if list { crate::dialog::BRANCH_ROWS as u16 + 1 } else { 0 };
+    let area = centered(f.area(), 64, 10 + err + rows);
     f.render_widget(Clear, area);
     let title = trf!("new workspace in {folder}", "nuevo workspace en {folder}");
     let block = frame(&title, theme::ACCENT);
@@ -337,9 +345,12 @@ pub fn new_workspace(f: &mut Frame, form: &NewWorkspaceForm, repo: &Path, folder
     let mut lines = vec![label(crate::i18n::tr("branch (new or existing)", "rama (nueva o existente)"), !form.on_base)];
     let (l, bcol) = input_line(&form.branch, !form.on_base, inner.width);
     lines.push(l);
-    lines.push(label(crate::i18n::tr("from", "desde"), form.on_base));
+    lines.push(label(crate::i18n::tr("from (↑↓ to pick a branch)", "desde (↑↓ para elegir rama)"), form.on_base));
     let (l, basecol) = input_line(&form.base, form.on_base, inner.width);
     lines.push(l);
+    if list {
+        lines.extend(branch_list(form, inner.width as usize));
+    }
     lines.push(Line::raw(""));
     let where_ = if branch.is_empty() {
         crate::i18n::tr("git worktree at <repo>-wt/<branch>", "git worktree en <repo>-wt/<rama>").to_string()
@@ -353,6 +364,44 @@ pub fn new_workspace(f: &mut Frame, form: &NewWorkspaceForm, repo: &Path, folder
     }
     f.render_widget(Paragraph::new(lines), inner);
     set_cursor(f, inner, Some(if form.on_base { (basecol, 3) } else { (bcol, 1) }));
+}
+
+/// The branches matching the base field, the picked one highlighted;
+/// always `BRANCH_ROWS` lines and a count.
+fn branch_list(form: &NewWorkspaceForm, width: usize) -> Vec<Line<'static>> {
+    let rows = crate::dialog::BRANCH_ROWS;
+    let matches = form.matches();
+    let first = form.picked.map_or(0, |p| p.saturating_sub(rows - 1));
+    let mut out = Vec::with_capacity(rows + 1);
+    for (i, b) in matches.iter().enumerate().skip(first).take(rows) {
+        let mark = if b.current { "● " } else { "  " };
+        let color = if b.remote { theme::INFO } else { theme::BRANCH };
+        let date = b.date.clone();
+        let room = width.saturating_sub(date.chars().count() + 4);
+        let name = super::panels::truncate(&b.name, room);
+        let pad = width.saturating_sub(2 + Span::raw(name.as_str()).width() + date.chars().count() + 1);
+        let line = Line::from(vec![
+            Span::styled(mark, theme::fg(theme::OK)),
+            Span::styled(name, theme::fg(color)),
+            Span::raw(" ".repeat(pad + 1)),
+            Span::styled(date, theme::dim()),
+        ]);
+        out.push(if form.picked == Some(i) && form.on_base { theme::highlight(line) } else { line });
+    }
+    if matches.is_empty() {
+        out.push(Line::styled(
+            crate::i18n::tr("  no branch matches; the text is used as the ref", "  ninguna rama coincide; se usa el texto como ref"),
+            theme::dim(),
+        ));
+    }
+    out.resize(rows, Line::raw(""));
+    let more = matches.len().saturating_sub(rows);
+    out.push(if more > 0 {
+        Line::styled(trf!("  … {more} more, type to filter", "  … {more} más, escribe para filtrar"), theme::dim())
+    } else {
+        Line::raw("")
+    });
+    out
 }
 
 pub fn confirm_delete_ws(f: &mut Frame, path: &Path, branch: &str, delete_branch: bool, missing: bool) {
@@ -397,12 +446,14 @@ fn help_nav() -> Vec<(&'static str, &'static str)> {
         ("⌥←→ · C-Tab · C-a 1-9", tr("tab, also from inside one", "tab, también dentro de una")),
         ("⏎", tr("enter the tab", "entrar en la tab")),
         ("n · x · r", tr("new · close · rename tab", "nueva · cerrar · renombrar tab")),
+        ("r · R", tr("rename project (on it) · folder", "renombrar proyecto (encima) · carpeta")),
         ("c · s", tr("run · save command", "lanzar · guardar comando")),
         ("C", tr("commit (C-g generates it with AI)", "commit (C-g lo genera con IA)")),
         ("w · X", tr("new · delete workspace", "nuevo · borrar workspace")),
         ("p · a", tr("new project · add folder", "nuevo proyecto · añadir carpeta")),
         ("f · g · Tab", tr("files · changes · focus", "archivos · cambios · foco")),
         ("e", tr("open in the editor", "abrir en el editor")),
+        (tr("⏎ on a .md", "⏎ en un .md"), tr("preview (c code · e edit)", "vista previa (c código · e editar)")),
         ("b · z", tr("right panel · zen", "panel derecho · zen")),
         ("PgUp", tr("tab history", "historial de la tab")),
         ("q", tr("quit (detach or kill)", "salir (desacoplar o matar)")),
@@ -539,6 +590,41 @@ pub fn image(f: &mut Frame, rel: &Path) -> Rect {
     let block = frame(&name, theme::ACCENT);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    inner
+}
+
+/// The Markdown view, nearly full screen; returns its area.
+pub fn markdown(f: &mut Frame, v: &crate::app::MdView) -> Rect {
+    let full = f.area();
+    let area = centered(full, full.width.saturating_sub(6).clamp(20, 110), full.height.saturating_sub(2).max(6));
+    f.render_widget(Clear, area);
+    let name = v.rel.display().to_string();
+    let mode = if v.code { crate::i18n::tr("code", "código") } else { crate::i18n::tr("preview", "vista previa") };
+    let block = frame(&name, theme::ACCENT).title_bottom(
+        Line::from(Span::styled(format!(" {mode} · c "), theme::dim())).right_aligned(),
+    );
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let lines = if v.code {
+        crate::markdown::source(&v.text)
+    } else {
+        crate::markdown::render(&v.text, inner.width)
+    };
+    let rows = inner.height as usize;
+    let max = lines.len().saturating_sub(rows);
+    v.fit.set((max, rows));
+    let scroll = v.scroll.min(max);
+    let shown: Vec<Line> = lines.into_iter().skip(scroll).take(rows).collect();
+    f.render_widget(Paragraph::new(shown), inner);
+    // Where in the file: a percentage when it doesn't fit.
+    if let Some(pct) = (scroll * 100).checked_div(max) {
+        let pct = format!(" {pct}% ");
+        let w = pct.chars().count() as u16;
+        if area.width > w + 4 {
+            let at = Rect::new(area.x + area.width - w - 2, area.y, w, 1);
+            f.render_widget(Paragraph::new(Span::styled(pct, theme::dim())), at);
+        }
+    }
     inner
 }
 

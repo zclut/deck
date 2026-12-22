@@ -70,6 +70,8 @@ pub enum Target {
     RevealFiles,
     /// Where an image preview goes (drawn by main, not ratatui).
     ImageArea,
+    /// The Markdown view (for the wheel).
+    MarkdownArea,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +117,8 @@ pub enum Overlay {
     None,
     Quit { alive: usize },
     NewTab(NewTabForm),
-    Rename(TextInput),
+    /// Rename a tab, a project or a folder (in deck only).
+    Rename { target: RenameTarget, input: TextInput },
     ConfirmClose { id: String, name: String },
     NewProject(NewProjectForm),
     AddFolder(PathInput),
@@ -137,8 +140,50 @@ pub enum Overlay {
     ConfirmTrash { rel: PathBuf, is_dir: bool },
     /// An image of the active workspace, drawn in the terminal.
     Image { rel: PathBuf },
+    /// A Markdown file of the active workspace, rendered (or its source).
+    Markdown(Box<MdView>),
     /// Remove a clean worktree (or forget a missing one).
     ConfirmDeleteWs { repo: PathBuf, path: PathBuf, branch: String, delete_branch: bool, missing: bool },
+}
+
+/// What `Overlay::Rename` renames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameTarget {
+    /// The active workspace's visible tab.
+    Tab,
+    Project(usize),
+    Folder { project: usize, folder: usize },
+}
+
+/// Read-only view of a Markdown file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdView {
+    pub rel: PathBuf,
+    pub text: String,
+    /// Showing the raw source instead of the rendered text.
+    pub code: bool,
+    /// First line shown.
+    pub scroll: usize,
+    /// Written while drawing: the last useful `scroll` and the rows shown,
+    /// so keys can clamp and page.
+    pub fit: std::cell::Cell<(usize, usize)>,
+}
+
+impl MdView {
+    pub fn new(rel: PathBuf, text: String) -> Self {
+        MdView { rel, text, code: false, scroll: 0, fit: std::cell::Cell::new((usize::MAX, 20)) }
+    }
+
+    /// Move by `delta` lines (clamped to the text).
+    pub fn scroll_by(&mut self, delta: isize) {
+        let (max, _) = self.fit.get();
+        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
+    }
+
+    /// Rows of one page.
+    pub fn page(&self) -> isize {
+        self.fit.get().1.saturating_sub(1).max(1) as isize
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +231,9 @@ pub enum Effect {
     Trash { rel: PathBuf },
     /// Show `rel` (in the active workspace; empty: its root) in Finder.
     Reveal { rel: PathBuf },
+    /// Read `rel` (a Markdown file of the active workspace), then call
+    /// `open_markdown`.
+    LoadMarkdown { rel: PathBuf },
     /// Open `rel` in its default app (audio, PDFs…).
     OpenDefault { rel: PathBuf },
     /// Put the path of `rel` on the clipboard, to paste it as a file.
@@ -193,6 +241,8 @@ pub enum Effect {
     /// Copy files (absolute paths) into the folder `dest` of the active
     /// workspace, then `files_copied`.
     CopyFiles { sources: Vec<PathBuf>, dest: PathBuf },
+    /// List the repo's branches, then `branches_loaded`.
+    LoadBranches { repo: PathBuf },
     /// `git worktree add`, then `workspace_created`.
     CreateWorkspace { repo: PathBuf, branch: String, base: String },
     /// Look for uncommitted changes, then `confirm_delete_ws`.
@@ -473,7 +523,7 @@ impl App {
             (Overlay::Quit { .. }, _) => Ctx::ConfirmQuit,
             (
                 Overlay::NewTab(_)
-                | Overlay::Rename(_)
+                | Overlay::Rename { .. }
                 | Overlay::ConfirmClose { .. }
                 | Overlay::NewProject(_)
                 | Overlay::AddFolder(_)
@@ -486,6 +536,7 @@ impl App {
                 | Overlay::ConfirmDiscard { .. }
                 | Overlay::ConfirmTrash { .. }
                 | Overlay::Image { .. }
+                | Overlay::Markdown(_)
                 | Overlay::ConfirmDeleteWs { .. }
                 | Overlay::ConfirmRemoveProject { .. },
                 _,
@@ -554,6 +605,14 @@ impl App {
                 _ => return,
             }
         }
+        if let Overlay::Markdown(v) = &mut self.overlay {
+            match act {
+                MouseAct::WheelUp => v.scroll_by(-3),
+                MouseAct::WheelDown => v.scroll_by(3),
+                _ => {}
+            }
+            return;
+        }
         if self.overlay != Overlay::None {
             // Clicking anywhere closes the help, like any key.
             if matches!(self.overlay, Overlay::Help | Overlay::Image { .. }) && matches!(act, MouseAct::Click | MouseAct::DoubleClick) {
@@ -613,7 +672,7 @@ impl App {
                 self.focus = Focus::Side;
                 self.apply(Action::Reveal);
             }
-            (Target::RevealFiles | Target::ImageArea, _) => {}
+            (Target::RevealFiles | Target::ImageArea | Target::MarkdownArea, _) => {}
             (Target::Tab(_), Some(d)) => self.cycle_tab(d),
             // The terminal's wheel is handled in main (history or program).
             (Target::Terminal, Some(_)) => {}
@@ -728,7 +787,7 @@ impl App {
             || matches!(
                 self.overlay,
                 Overlay::NewTab(_)
-                    | Overlay::Rename(_)
+                    | Overlay::Rename { .. }
                     | Overlay::NewProject(_)
                     | Overlay::AddFolder(_)
                     | Overlay::NewWorkspace { .. }
@@ -958,9 +1017,33 @@ impl App {
             Action::SendToPty(bytes) => self.write_active(bytes),
             Action::NewTab => self.overlay = Overlay::NewTab(NewTabForm::new(self.templates.clone())),
             Action::CloseTab => self.close_tab(),
+            // On a project header, r renames the project.
+            Action::RenameTab if self.on_header() => self.apply(Action::RenameProject),
             Action::RenameTab => {
                 if let Some(t) = self.active_tab() {
-                    self.overlay = Overlay::Rename(TextInput::new(&t.name));
+                    self.overlay = Overlay::Rename { target: RenameTarget::Tab, input: TextInput::new(&t.name) };
+                }
+            }
+            Action::RenameProject => {
+                let p = self.project;
+                if let Some(pr) = self.projects.get(p) {
+                    self.overlay =
+                        Overlay::Rename { target: RenameTarget::Project(p), input: TextInput::new(&pr.name) };
+                }
+            }
+            Action::RenameFolder => {
+                // The folder of the active workspace; on another project's
+                // header, that project's first folder.
+                let p = self.project;
+                let folder = if self.active.project == p { self.active.folder } else { 0 };
+                match self.projects.get(p).and_then(|pr| pr.folders.get(folder)) {
+                    Some(fo) => {
+                        self.overlay = Overlay::Rename {
+                            target: RenameTarget::Folder { project: p, folder },
+                            input: TextInput::new(&fo.name),
+                        }
+                    }
+                    None => self.say(tr("this project has no folders", "este proyecto no tiene carpetas")),
                 }
             }
             Action::DialogKey(key) => self.dialog_key(key),
@@ -975,11 +1058,13 @@ impl App {
                     .find(|w| w.kind == WorkspaceKind::Main)
                     .map(|w| w.name.clone())
                     .unwrap_or_else(|| "main".into());
+                let repo = folder.repo_path.clone();
                 self.overlay = Overlay::NewWorkspace {
                     form: NewWorkspaceForm::new(&base),
-                    repo: folder.repo_path.clone(),
+                    repo: repo.clone(),
                     folder: folder.name.clone(),
                 };
+                self.effects.push(Effect::LoadBranches { repo });
             }
             Action::DeleteWorkspace if self.on_header() => {
                 let p = self.project;
@@ -1055,17 +1140,10 @@ impl App {
                 Outcome::Cancel => {}
                 Outcome::Submit(new) => self.create_tab(new),
             },
-            Overlay::Rename(mut input) => match dialog::handle_text(&mut input, &key) {
-                Outcome::Continue => self.overlay = Overlay::Rename(input),
+            Overlay::Rename { target, mut input } => match dialog::handle_text(&mut input, &key) {
+                Outcome::Continue => self.overlay = Overlay::Rename { target, input },
                 Outcome::Cancel => {}
-                Outcome::Submit(name) => {
-                    let a = self.active;
-                    let ws = self.workspace_mut(a);
-                    let i = ws.active_tab;
-                    if let Some(t) = ws.tabs.get_mut(i) {
-                        t.name = name;
-                    }
-                }
+                Outcome::Submit(name) => self.rename(target, name),
             },
             Overlay::ConfirmClose { id, name } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('s') | KeyCode::Enter => self.remove_tab(&id),
@@ -1201,6 +1279,30 @@ impl App {
                 _ => self.overlay = Overlay::Relaunch { count },
             },
             Overlay::Help => {}
+            Overlay::Markdown(mut v) => {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let page = v.page();
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return,
+                    KeyCode::Char('e') => {
+                        let launch = self.editor_launch(&v.rel);
+                        self.open_tab(TabKind::Editor { file: v.rel }, launch);
+                        return;
+                    }
+                    KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel: v.rel.clone() }),
+                    KeyCode::Char('c') | KeyCode::Tab | KeyCode::BackTab => v.code = !v.code,
+                    KeyCode::Char('u') if ctrl => v.scroll_by(-page / 2),
+                    KeyCode::Char('d') if ctrl => v.scroll_by(page / 2),
+                    KeyCode::Up | KeyCode::Char('k') => v.scroll_by(-1),
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter => v.scroll_by(1),
+                    KeyCode::PageUp | KeyCode::Char('b') => v.scroll_by(-page),
+                    KeyCode::PageDown | KeyCode::Char(' ') => v.scroll_by(page),
+                    KeyCode::Home | KeyCode::Char('g') => v.scroll = 0,
+                    KeyCode::End | KeyCode::Char('G') => v.scroll_by(isize::MAX),
+                    _ => {}
+                }
+                self.overlay = Overlay::Markdown(v);
+            }
             Overlay::Image { rel } => match key.code {
                 KeyCode::Char(' ') => self.effects.push(Effect::OpenDefault { rel }),
                 KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel }),
@@ -1876,7 +1978,61 @@ impl App {
         match crate::files::media(&rel) {
             crate::files::Media::Image | crate::files::Media::Video => self.overlay = Overlay::Image { rel },
             crate::files::Media::Preview => self.effects.push(Effect::OpenDefault { rel }),
+            crate::files::Media::Text if crate::markdown::is_markdown(&rel) => {
+                self.effects.push(Effect::LoadMarkdown { rel })
+            }
             crate::files::Media::Text => self.edit_selected(),
+        }
+    }
+
+    /// Answer to `LoadBranches`: the base can be picked from them.
+    pub fn branches_loaded(&mut self, for_repo: &Path, list: Vec<crate::git::Branch>) {
+        if let Overlay::NewWorkspace { form, repo, .. } = &mut self.overlay
+            && repo == for_repo
+        {
+            form.set_branches(list);
+        }
+    }
+
+    /// Answer to `LoadMarkdown`: show the file, or edit it if it can't be
+    /// read as text.
+    pub fn open_markdown(&mut self, rel: PathBuf, text: Result<String, String>) {
+        match text {
+            Ok(text) => self.overlay = Overlay::Markdown(Box::new(MdView::new(rel, text))),
+            Err(e) => {
+                self.say(e);
+                let launch = self.editor_launch(&rel);
+                self.open_tab(TabKind::Editor { file: rel }, launch);
+            }
+        }
+    }
+
+    /// Give a tab, project or folder a new name (deck's own; nothing on
+    /// disk changes). An empty name keeps the old one.
+    fn rename(&mut self, target: RenameTarget, name: String) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        match target {
+            RenameTarget::Tab => {
+                let a = self.active;
+                let ws = self.workspace_mut(a);
+                let i = ws.active_tab;
+                if let Some(t) = ws.tabs.get_mut(i) {
+                    t.name = name;
+                }
+            }
+            RenameTarget::Project(p) => {
+                if let Some(pr) = self.projects.get_mut(p) {
+                    pr.name = name;
+                }
+            }
+            RenameTarget::Folder { project, folder } => {
+                if let Some(fo) = self.projects.get_mut(project).and_then(|p| p.folders.get_mut(folder)) {
+                    fo.name = name;
+                }
+            }
         }
     }
 
@@ -2033,6 +2189,8 @@ const PALETTE_ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("new tab", "nueva tab", "n", Action::NewTab),
     ("close tab", "cerrar tab", "x", Action::CloseTab),
     ("rename tab", "renombrar tab", "r", Action::RenameTab),
+    ("rename project (in deck)", "renombrar proyecto (en deck)", "r", Action::RenameProject),
+    ("rename folder (in deck)", "renombrar carpeta (en deck)", "R", Action::RenameFolder),
     ("saved commands", "comandos guardados", "c", Action::Commands),
     ("commit (written or AI-generated)", "commit (escrito o generado con IA)", "C", Action::Commit),
     ("save tab as command", "guardar tab como comando", "s", Action::SaveCommand),
@@ -2296,6 +2454,43 @@ mod tests {
     }
 
     #[test]
+    fn renames_project_and_folder_and_saves_them() {
+        let mut a = app();
+        a.cycle_project(1); // tienda: backend
+        // r on the project header renames the project.
+        key(&mut a, KeyCode::Up);
+        key(&mut a, KeyCode::Up);
+        assert!(a.header.is_some());
+        key(&mut a, KeyCode::Char('r'));
+        assert!(matches!(a.overlay, Overlay::Rename { target: RenameTarget::Project(1), .. }), "{:?}", a.overlay);
+        ctrl(&mut a, 'u');
+        typ(&mut a, "shop");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.projects[1].name, "shop");
+        // R renames the active workspace's folder.
+        key(&mut a, KeyCode::Down);
+        let folder = a.active.folder;
+        let old = a.projects[1].folders[folder].name.clone();
+        key(&mut a, KeyCode::Char('R'));
+        typ(&mut a, "-api");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.projects[1].folders[folder].name, format!("{old}-api"));
+        // Esc and an empty name leave it alone; tabs keep their names.
+        key(&mut a, KeyCode::Char('R'));
+        ctrl(&mut a, 'u');
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.projects[1].folders[folder].name, format!("{old}-api"));
+        let text = crate::state::to_string(&a.projects, a.project).unwrap();
+        let (back, _) = crate::state::from_str(&text).unwrap();
+        assert_eq!((back[1].name.as_str(), back[1].folders[folder].name.clone()), ("shop", format!("{old}-api")));
+        // In the palette too.
+        assert!(PALETTE_ACTIONS.iter().any(|e| e.3 == Action::RenameProject));
+        assert!(PALETTE_ACTIONS.iter().any(|e| e.3 == Action::RenameFolder));
+        a.apply(Action::RenameProject);
+        assert!(matches!(a.overlay, Overlay::Rename { target: RenameTarget::Project(1), .. }));
+    }
+
+    #[test]
     fn closing_running_tab_asks_then_kills() {
         let mut a = app();
         let id = active_id(&a);
@@ -2422,6 +2617,72 @@ mod tests {
         // Elsewhere Cmd+C is the text selection's.
         a.focus = Focus::Tree;
         assert!(!a.copy_selected_file());
+    }
+
+    #[test]
+    fn markdown_opens_rendered_scrolls_and_toggles_to_code() {
+        let mut a = app();
+        key(&mut a, KeyCode::Char('f'));
+        a.side.files = vec![crate::side::FileEntry {
+            depth: 0,
+            name: "README.md".into(),
+            rel: "README.md".into(),
+            is_dir: false,
+            expanded: false,
+            git: None,
+        }];
+        a.side.files_cursor = 0;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.effects.pop(), Some(Effect::LoadMarkdown { rel: "README.md".into() }));
+        a.open_markdown("README.md".into(), Ok("# Hi\n\ntext\n".into()));
+        let view = |a: &App| match &a.overlay {
+            Overlay::Markdown(v) => (v.scroll, v.code),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(view(&a), (0, false));
+        // Drawing tells the view how far it scrolls: here 10 lines, 5 rows.
+        if let Overlay::Markdown(v) = &a.overlay {
+            v.fit.set((10, 5));
+        }
+        key(&mut a, KeyCode::Down);
+        key(&mut a, KeyCode::Char('j'));
+        assert_eq!(view(&a), (2, false));
+        key(&mut a, KeyCode::PageDown);
+        assert_eq!(view(&a).0, 6);
+        key(&mut a, KeyCode::Char('G'));
+        assert_eq!(view(&a).0, 10, "bottom, clamped");
+        key(&mut a, KeyCode::Down);
+        assert_eq!(view(&a).0, 10);
+        key(&mut a, KeyCode::Char('k'));
+        key(&mut a, KeyCode::PageUp);
+        assert_eq!(view(&a).0, 5);
+        a.on_mouse(Target::MarkdownArea, MouseAct::WheelUp);
+        assert_eq!(view(&a).0, 2);
+        a.on_mouse(Target::MarkdownArea, MouseAct::Click);
+        // c switches to the source and back, keeping the place.
+        key(&mut a, KeyCode::Char('c'));
+        assert_eq!(view(&a), (2, true));
+        key(&mut a, KeyCode::Char('g'));
+        key(&mut a, KeyCode::Char('c'));
+        assert_eq!(view(&a), (0, false));
+        key(&mut a, KeyCode::Char('o'));
+        assert_eq!(a.effects.pop(), Some(Effect::Reveal { rel: "README.md".into() }));
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(a.overlay, Overlay::None);
+        // e: into the editor, like editing from the panel.
+        a.open_markdown("README.md".into(), Ok(String::new()));
+        let n = a.active_ws().tabs.len();
+        key(&mut a, KeyCode::Char('e'));
+        assert_eq!(a.overlay, Overlay::None);
+        assert_eq!(a.active_ws().tabs.len(), n + 1);
+        assert_eq!(a.active_tab().unwrap().kind, TabKind::Editor { file: "README.md".into() });
+        // q closes too; a file that can't be read goes to the editor.
+        a.open_markdown("README.md".into(), Ok(String::new()));
+        key(&mut a, KeyCode::Char('q'));
+        assert_eq!(a.overlay, Overlay::None);
+        a.open_markdown("bin.md".into(), Err("bin.md: invalid UTF-8".into()));
+        assert_eq!(a.active_tab().unwrap().kind, TabKind::Editor { file: "bin.md".into() });
+        assert!(a.flash.is_some());
     }
 
     #[test]
@@ -3129,9 +3390,25 @@ mod tests {
         assert_eq!(form.base.value, "dev");
         assert_eq!(folder, "backend");
         let repo = repo.clone();
+        assert_eq!(a.effects, vec![Effect::LoadBranches { repo: repo.clone() }]);
+        a.effects.clear();
+        // The branch list arrives: the base can be picked from it.
+        let b = |name: &str, current: bool| crate::git::Branch {
+            name: name.into(),
+            remote: name.starts_with("origin/"),
+            current,
+            date: String::new(),
+            subject: String::new(),
+        };
+        a.branches_loaded(Path::new("/elsewhere"), vec![b("other", true)]);
+        a.branches_loaded(&repo, vec![b("feat/old", false), b("dev", true), b("origin/dev", false)]);
+        let Overlay::NewWorkspace { form, .. } = &a.overlay else { panic!() };
+        assert_eq!((form.base.value.as_str(), form.branches.len()), ("dev", 3), "another repo's list is ignored");
         typ(&mut a, "feat/x");
+        key(&mut a, KeyCode::Tab);
+        key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Enter);
-        assert_eq!(a.effects, vec![Effect::CreateWorkspace { repo: repo.clone(), branch: "feat/x".into(), base: "dev".into() }]);
+        assert_eq!(a.effects, vec![Effect::CreateWorkspace { repo: repo.clone(), branch: "feat/x".into(), base: "origin/dev".into() }]);
 
         let path = PathBuf::from("/tmp/backend-wt/feat-x");
         let ws = crate::state::new_workspace(&path, WorkspaceKind::Worktree { branch: "feat/x".into(), base: "dev".into() });
