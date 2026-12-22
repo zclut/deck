@@ -1927,22 +1927,7 @@ impl App {
 
     /// How to open `rel` in the editor (with deck's vimrc if it applies).
     fn editor_launch(&self, rel: &Path) -> Launch {
-        let file = rel.to_string_lossy().into_owned();
-        let rc: Vec<String> = match &self.vimrc {
-            Some(p) => vec!["-u".into(), p.to_string_lossy().into_owned()],
-            None => vec![],
-        };
-        match self.editor.split_once(char::is_whitespace) {
-            Some((bin, rest)) => {
-                let words = [bin.to_string()]
-                    .into_iter()
-                    .chain(rc.iter().map(|a| crate::git::shell_quote(a)))
-                    .chain([rest.trim().to_string(), crate::git::shell_quote(&file)]);
-                let line = words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-                Launch::ShellCommand { line, env: vec![] }
-            }
-            None => Launch::Program { command: self.editor.clone(), args: rc.into_iter().chain([file]).collect() },
-        }
+        editor_launch(&self.editor, self.vimrc.as_deref(), rel, None)
     }
 
     fn edit_selected(&mut self) {
@@ -2078,6 +2063,34 @@ pub fn command_by_key(list: &[SavedCommand], c: char) -> Option<usize> {
 }
 
 /// `name`, or `name·2`, `name·3`… if the workspace already has it.
+/// How to open `rel` in `editor` (a program, or a command line), with
+/// deck's vimrc and, for editors that take `+N`, at `line`.
+pub fn editor_launch(editor: &str, vimrc: Option<&Path>, rel: &Path, line: Option<u32>) -> Launch {
+    let file = rel.to_string_lossy().into_owned();
+    let mut rc: Vec<String> = match vimrc {
+        Some(p) => vec!["-u".into(), p.to_string_lossy().into_owned()],
+        None => vec![],
+    };
+    let bin = editor.split_whitespace().next().unwrap_or("");
+    let bin_name = Path::new(bin).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(n) = line
+        && ["vim", "nvim", "vi", "hx", "nano", "emacs", "kak", "micro"].contains(&bin_name.as_str())
+    {
+        rc.push(format!("+{n}"));
+    }
+    match editor.split_once(char::is_whitespace) {
+        Some((bin, rest)) => {
+            let words = [bin.to_string()]
+                .into_iter()
+                .chain(rc.iter().map(|a| crate::git::shell_quote(a)))
+                .chain([rest.trim().to_string(), crate::git::shell_quote(&file)]);
+            let line = words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            Launch::ShellCommand { line, env: vec![] }
+        }
+        None => Launch::Program { command: editor.to_string(), args: rc.into_iter().chain([file]).collect() },
+    }
+}
+
 fn unique_name(ws: &Workspace, name: &str) -> String {
     let taken = |n: &str| ws.tabs.iter().any(|t| t.name == n);
     if !taken(name) {
@@ -2133,6 +2146,14 @@ mod tests {
         let a = app();
         assert_eq!(a.project, 0);
         assert_eq!(a.active, WsRef { project: 0, folder: 0, workspace: 0 });
+    }
+
+    #[test]
+    fn editor_opens_at_a_line_when_it_can() {
+        let l = editor_launch("nvim", None, Path::new("src/a.rs"), Some(12));
+        assert_eq!(l, Launch::Program { command: "nvim".into(), args: vec!["+12".into(), "src/a.rs".into()] });
+        let l = editor_launch("code -w", None, Path::new("a b.rs"), Some(3));
+        assert_eq!(l, Launch::ShellCommand { line: "code -w 'a b.rs'".into(), env: vec![] });
     }
 
     #[test]

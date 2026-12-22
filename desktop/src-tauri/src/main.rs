@@ -170,6 +170,7 @@ fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<S
         "status": status,
         "code": code,
         "agent": agents.get(&t.id).map(|s| agent_str(*s)),
+        "file": match &t.kind { TabKind::Editor { file } => Some(file), _ => None },
     })
 }
 
@@ -351,6 +352,138 @@ fn select_tab(b: State<Backend>, id: String) -> Res<()> {
         }
     }
     b.save(&projects, active)
+}
+
+/// Open a file of the workspace: text in an editor tab (reused if one is
+/// already open on it), media and documents in their own app.
+/// Returns the tab id, or null when it went to another app.
+#[tauri::command]
+fn open_path(b: State<Backend>, ws: PathBuf, rel: PathBuf, line: Option<u32>) -> Res<Option<String>> {
+    let full = state::expand_home(&ws).join(&rel);
+    if !matches!(files::media(&full), files::Media::Text) {
+        files::open_default(&full).map_err(err)?;
+        return Ok(None);
+    }
+    let (cfg, _) = config::load(&b.config_dir);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let vimrc = deck::vimrc::for_editor(&cfg.editor, &b.config_dir, home.as_deref()).ok().flatten();
+    let launch = deck::app::editor_launch(&cfg.editor, vimrc.as_deref(), &rel, line);
+    let (mut projects, active) = b.load()?;
+    let w = projects
+        .iter_mut()
+        .flat_map(|p| &mut p.folders)
+        .flat_map(|f| &mut f.workspaces)
+        .find(|w| w.path == ws)
+        .ok_or("workspace not found")?;
+    let kind = TabKind::Editor { file: rel.clone() };
+    if let Some(i) = w.tabs.iter().position(|t| t.kind == kind) {
+        w.active_tab = i;
+        let id = w.tabs[i].id.clone();
+        let running = b.sessions.lock().unwrap().get(&id).is_some_and(Option::is_none);
+        if let Some(n) = line
+            && running
+        {
+            // Already open: jump there (vim-like editors).
+            b.send(&Request::Input { id: id.clone(), data: format!("\x1b:{n}\r").into_bytes() })?;
+        } else if !running {
+            w.tabs[i].launch = launch;
+        }
+        b.save(&projects, active)?;
+        return Ok(Some(id));
+    }
+    let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
+    let id = format!("{}#{}-{:x}", w.path.display(), name, stamp);
+    w.tabs.push(Tab {
+        id: id.clone(),
+        name,
+        kind,
+        launch,
+        status: TabStatus::NotStarted,
+        activity: Activity::Idle,
+        unseen: false,
+        last_output: None,
+        session: None,
+        resumed: false,
+    });
+    w.active_tab = w.tabs.len() - 1;
+    b.save(&projects, active)?;
+    Ok(Some(id))
+}
+
+#[derive(Serialize)]
+struct Hit {
+    path: String,
+    line: u32,
+    text: String,
+}
+
+/// Most lines a search returns.
+const MAX_HITS: usize = 2000;
+
+/// Search the workspace's files (git's view: tracked and new, not
+/// ignored), like VS Code's search. Falls back to grep outside git.
+#[tauri::command]
+async fn search(path: PathBuf, query: String, regex: bool, case: bool) -> Res<Vec<Hit>> {
+    if query.is_empty() {
+        return Ok(vec![]);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode = if regex { "-E" } else { "-F" };
+        let mut args = vec!["grep", "-z", "-n", "-I", "--untracked", "--no-color", mode];
+        if !case {
+            args.push("-i");
+        }
+        args.extend(["-e", query.as_str()]);
+        let out = std::process::Command::new("git").args(&args).current_dir(&path).output().map_err(err)?;
+        let out = if out.status.code() == Some(128) {
+            // Not a repository.
+            let mut g = vec!["-rnI", "--null", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=target", mode];
+            if !case {
+                g.push("-i");
+            }
+            g.extend(["-e", query.as_str(), "."]);
+            std::process::Command::new("grep").args(&g).current_dir(&path).output().map_err(err)?
+        } else {
+            out
+        };
+        Ok(parse_hits(&String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// `git grep -z -n` lines (path\0line\0text) or `grep -Z -n` lines
+/// (path\0line:text).
+fn parse_hits(text: &str) -> Vec<Hit> {
+    text.lines()
+        .filter_map(|l| {
+            let (file, rest) = l.split_once('\0')?;
+            let (n, body) = rest.split_once('\0').or_else(|| rest.split_once(':'))?;
+            Some(Hit {
+                path: file.trim_start_matches("./").to_string(),
+                line: n.parse().ok()?,
+                text: body.chars().take(300).collect(),
+            })
+        })
+        .take(MAX_HITS)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_lines_from_git_and_grep() {
+        let hits = parse_hits("src/a.rs\x0012\x00let x = a:b;\n./b c.txt\x003:hola: mundo\nbroken line\n");
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].path.as_str(), hits[0].line, hits[0].text.as_str()), ("src/a.rs", 12, "let x = a:b;"));
+        assert_eq!((hits[1].path.as_str(), hits[1].line, hits[1].text.as_str()), ("b c.txt", 3, "hola: mundo"));
+    }
 }
 
 #[derive(Serialize)]
@@ -552,7 +685,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
-            list_files, reveal, open_file, plan_usage, refresh, reconnect
+            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deck");

@@ -16,6 +16,7 @@ interface TabInfo {
   name: string;
   kind: string;
   status: "running" | "exited" | "stopped";
+  file?: string;
   code: number | null;
   agent: AgentState | null;
 }
@@ -250,7 +251,9 @@ function selectWs(path: string) {
   setView("ws");
   renderAll();
   refreshGit();
-  if (!$("files-pane").hidden) loadFiles();
+  filesFor = null;
+  if (!$("explorer-pane").hidden) loadFiles();
+  if (!$("search-pane").hidden) runSearch();
 }
 
 // ── tabs + terminal ─────────────────────────────────────────────────────
@@ -275,6 +278,8 @@ function renderTabs() {
     bar.append(b);
   });
   $("term-empty").hidden = tabs.length > 0;
+  const file = tabs.find((t) => t.id === activeTab)?.file;
+  if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
 }
 
@@ -439,6 +444,7 @@ async function refreshGit() {
     $("branch-line").textContent = "sin git";
   }
   renderChanges();
+  if (!$("explorer-pane").hidden && filesFor === activeWs) renderExplorer();
 }
 
 function renderChanges() {
@@ -459,7 +465,9 @@ function renderChanges() {
       const st = el("span", "st");
       if (c.added != null) st.append(el("span", "a", `+${c.added}`), " ", el("span", "r", `−${c.removed ?? 0}`));
       r.append(cb, el("span", `m ${c.mark}`, c.mark), el("span", "n", c.path), st);
-      r.ondblclick = () => activeWs && invoke("open_file", { path: `${activeWs}/${c.path}` }).catch(toast);
+      r.onclick = (e) => {
+        if (e.target !== cb) openPath(c.path);
+      };
       box.append(r);
     }
   }
@@ -494,35 +502,529 @@ $("commit-btn").onclick = async () => {
   refreshGit();
 };
 
+// ── files: explorer, search, quick open (like VS Code) ──────────────────
+
 let fileList: string[] = [];
-async function loadFiles() {
-  if (!activeWs) return;
-  fileList = await invoke<string[]>("list_files", { path: activeWs }).catch(() => []);
-  renderFiles();
+let filesFor: string | null = null;
+const marks = new Map<string, string>();
+
+interface FNode { name: string; path: string; dir: boolean; kids: FNode[] }
+let root: FNode = { name: "", path: "", dir: true, kids: [] };
+let expanded = new Set<string>();
+let selPath: string | null = null;
+let visible: { node: FNode; depth: number }[] = [];
+
+const ICONS: Record<string, [string, string]> = {
+  rs: ["rs", "#dea584"], ts: ["TS", "#3178c6"], tsx: ["TS", "#3178c6"], js: ["JS", "#e8d44d"], jsx: ["JS", "#e8d44d"],
+  mjs: ["JS", "#e8d44d"], cjs: ["JS", "#e8d44d"], json: ["{}", "#cbcb41"], md: ["M↓", "#519aba"], toml: ["⚙", "#9c9c9c"],
+  yaml: ["⚙", "#a074c4"], yml: ["⚙", "#a074c4"], css: ["#", "#42a5f5"], scss: ["#", "#f55385"], html: ["<>", "#e37933"],
+  py: ["py", "#4b8bbe"], go: ["go", "#00add8"], sh: ["$", "#89e051"], zsh: ["$", "#89e051"], lock: ["⊠", "#7d7d7d"],
+  png: ["▣", "#a074c4"], jpg: ["▣", "#a074c4"], jpeg: ["▣", "#a074c4"], gif: ["▣", "#a074c4"], svg: ["▣", "#ffb13b"],
+  webp: ["▣", "#a074c4"], mp4: ["▶", "#a074c4"], mov: ["▶", "#a074c4"], pdf: ["▤", "#e5534b"], sql: ["db", "#dad8d8"],
+  java: ["J", "#cc3e44"], kt: ["K", "#a97bff"], swift: ["sw", "#f05138"], c: ["C", "#599eff"], h: ["h", "#a074c4"],
+  cpp: ["C+", "#f34b7d"], rb: ["rb", "#cc342d"], php: ["php", "#a074c4"], vue: ["V", "#41b883"], svelte: ["S", "#ff3e00"],
+  txt: ["≡", "#9c9c9c"], env: ["⚙", "#e8d44d"], gitignore: ["◆", "#e05d44"], dockerfile: ["🐳", "#2496ed"],
+};
+function fileIcon(name: string): HTMLElement {
+  const lower = name.toLowerCase();
+  const ext = lower.startsWith(".") && !lower.slice(1).includes(".") ? lower.slice(1) : lower.split(".").pop() ?? "";
+  const [g, c] = ICONS[ext] ?? (lower === "dockerfile" ? ["◆", "#2496ed"] : lower === "makefile" ? ["M", "#e37933"] : ["≡", "#7d7d7d"]);
+  const e = el("span", "fi", g);
+  e.style.color = c;
+  return e;
 }
-function renderFiles() {
-  const q = ($("files-filter") as HTMLInputElement).value.toLowerCase();
-  const box = $("files");
-  box.replaceChildren();
-  for (const f of fileList.filter((f) => f.toLowerCase().includes(q)).slice(0, 400)) {
-    const r = el("div", "file", f);
-    r.title = "Doble clic: abrir en su app";
-    r.ondblclick = () => invoke("open_file", { path: `${activeWs}/${f}` }).catch(toast);
-    box.append(r);
+
+function buildTree() {
+  root = { name: "", path: "", dir: true, kids: [] };
+  const dirs = new Map<string, FNode>([["", root]]);
+  const dirOf = (p: string): FNode => {
+    let d = dirs.get(p);
+    if (d) return d;
+    const i = p.lastIndexOf("/");
+    const parent = dirOf(i < 0 ? "" : p.slice(0, i));
+    d = { name: p.slice(i + 1), path: p, dir: true, kids: [] };
+    parent.kids.push(d);
+    dirs.set(p, d);
+    return d;
+  };
+  for (const f of fileList) {
+    const i = f.lastIndexOf("/");
+    dirOf(i < 0 ? "" : f.slice(0, i)).kids.push({ name: f.slice(i + 1), path: f, dir: false, kids: [] });
   }
+  const sort = (n: FNode) => {
+    n.kids.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }) : a.dir ? -1 : 1));
+    n.kids.forEach(sort);
+  };
+  sort(root);
 }
-$("files-filter").oninput = renderFiles;
+
+function markFiles() {
+  marks.clear();
+  for (const c of changes) marks.set(c.path, c.mark);
+}
+function dirMark(path: string) {
+  const pre = path + "/";
+  for (const k of marks.keys()) if (k.startsWith(pre)) return true;
+  return false;
+}
+
+function saveExpanded() {
+  if (activeWs) localStorage.setItem("open:" + activeWs, JSON.stringify([...expanded]));
+}
+
+async function loadFiles(force = false) {
+  const ws = activeWs;
+  if (!ws) return;
+  if (!force && filesFor === ws && fileList.length) return renderExplorer();
+  const list = await invoke<string[]>("list_files", { path: ws }).catch(() => []);
+  if (ws !== activeWs) return;
+  fileList = list;
+  filesFor = ws;
+  expanded = new Set(JSON.parse(localStorage.getItem("open:" + ws) || "[]"));
+  buildTree();
+  renderExplorer();
+}
+
+function renderExplorer() {
+  const box = $("explorer");
+  const wsName = currentWs();
+  $("explorer-root").textContent = wsName ? (wsName.worktree ? wsName.branch : wsName.name) : "";
+  markFiles();
+  visible = [];
+  const walk = (n: FNode, depth: number) => {
+    for (const k of n.kids) {
+      visible.push({ node: k, depth });
+      if (k.dir && expanded.has(k.path)) walk(k, depth + 1);
+    }
+  };
+  walk(root, 0);
+  const frag = document.createDocumentFragment();
+  for (const { node, depth } of visible) {
+    const mark = node.dir ? (dirMark(node.path) ? "dirty" : "") : (marks.get(node.path) ?? "");
+    const r = el("div", `node ${mark}` + (node.path === selPath ? " sel" : ""));
+    r.style.paddingLeft = `${8 + depth * 12}px`;
+    for (let d = 0; d < depth; d++) {
+      const g = el("span", "guide");
+      g.style.left = `${16 + d * 12}px`;
+      r.append(g);
+    }
+    r.append(el("span", "tw", node.dir ? (expanded.has(node.path) ? "⌄" : "›") : ""));
+    if (!node.dir) r.append(fileIcon(node.name));
+    r.append(el("span", "nm", node.name));
+    if (!node.dir && mark) r.append(el("span", "gm", mark));
+    r.title = node.path;
+    r.onclick = () => {
+      selPath = node.path;
+      if (node.dir) toggleDir(node.path);
+      else {
+        renderExplorer();
+        openPath(node.path);
+      }
+    };
+    r.oncontextmenu = (e) => {
+      e.preventDefault();
+      selPath = node.path;
+      renderExplorer();
+      fileMenu(e.clientX, e.clientY, node);
+    };
+    frag.append(r);
+  }
+  box.replaceChildren(frag);
+}
+
+function toggleDir(path: string, open?: boolean) {
+  const now = open ?? !expanded.has(path);
+  now ? expanded.add(path) : expanded.delete(path);
+  saveExpanded();
+  renderExplorer();
+}
+
+/// Open the folders down to `path` and select it (the active editor's file).
+function revealInExplorer(path: string) {
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length; i++) expanded.add(parts.slice(0, i).join("/"));
+  selPath = path;
+  saveExpanded();
+  renderExplorer();
+  $("explorer").querySelector(".node.sel")?.scrollIntoView({ block: "nearest" });
+}
+
+$("explorer").onkeydown = (e) => {
+  const i = visible.findIndex((v) => v.node.path === selPath);
+  const cur = visible[i]?.node;
+  const go = (j: number) => {
+    const v = visible[Math.max(0, Math.min(visible.length - 1, j))];
+    if (v) selPath = v.node.path;
+    renderExplorer();
+    $("explorer").querySelector(".node.sel")?.scrollIntoView({ block: "nearest" });
+  };
+  if (e.key === "ArrowDown") go(i + 1);
+  else if (e.key === "ArrowUp") go(i - 1);
+  else if (e.key === "ArrowRight" && cur?.dir) expanded.has(cur.path) ? go(i + 1) : toggleDir(cur.path, true);
+  else if (e.key === "ArrowLeft" && cur) {
+    if (cur.dir && expanded.has(cur.path)) toggleDir(cur.path, false);
+    else {
+      const parent = cur.path.includes("/") ? cur.path.slice(0, cur.path.lastIndexOf("/")) : null;
+      if (parent) go(visible.findIndex((v) => v.node.path === parent));
+    }
+  } else if (e.key === "Enter" && cur) cur.dir ? toggleDir(cur.path) : openPath(cur.path);
+  else if (e.key === "Enter" && e.metaKey && cur) invoke("reveal", { path: `${activeWs}/${cur.path}` }).catch(toast);
+  else return;
+  e.preventDefault();
+};
+
+function fileMenu(x: number, y: number, node: FNode) {
+  const m = $("ctx");
+  m.replaceChildren();
+  const full = `${activeWs}/${node.path}`;
+  const item = (label: string, key: string, fn: () => void) => {
+    const it = el("div", "item");
+    it.append(el("span", "", label), el("span", "k", key));
+    it.onclick = () => {
+      m.hidden = true;
+      fn();
+    };
+    m.append(it);
+  };
+  if (!node.dir) item("Abrir", "⏎", () => openPath(node.path));
+  item("Abrir con su app", "", () => invoke("open_file", { path: full }).catch(toast));
+  item("Mostrar en Finder", "⌘⏎", () => invoke("reveal", { path: full }).catch(toast));
+  item("Copiar ruta", "", () => copy(full));
+  item("Copiar ruta relativa", "", () => copy(node.path));
+  if (node.dir) item("Buscar en la carpeta", "", () => searchIn(node.path));
+  m.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - 200)}px`;
+  m.hidden = false;
+}
+document.addEventListener("mousedown", (e) => {
+  if (!$("ctx").contains(e.target as Node)) $("ctx").hidden = true;
+});
+function copy(text: string) {
+  navigator.clipboard.writeText(text).then(() => toast(`Copiado: ${text}`), toast);
+}
+
+$("refresh-files").onclick = () => loadFiles(true);
+$("collapse-all").onclick = () => {
+  expanded.clear();
+  saveExpanded();
+  renderExplorer();
+};
 $("reveal-btn").onclick = () => activeWs && invoke("reveal", { path: activeWs }).catch(toast);
 
-function sideView(v: "changes" | "files") {
-  $("side-changes").classList.toggle("on", v === "changes");
-  $("side-files").classList.toggle("on", v === "files");
-  $("changes-pane").hidden = v !== "changes";
-  $("files-pane").hidden = v !== "files";
-  if (v === "files") loadFiles();
+/// Open a workspace file: in an editor tab (at `line`), or in its own app.
+async function openPath(rel: string, line?: number) {
+  const ws = activeWs;
+  if (!ws) return;
+  try {
+    const id = await invoke<string | null>("open_path", { ws, rel, line: line ?? null });
+    pushRecent(rel);
+    if (id) {
+      activeTab = id;
+      await reload();
+    }
+  } catch (e) {
+    toast(e);
+  }
 }
+
+// ── search in files ──
+
+let searchCase = false, searchRegex = false, searchScope = "";
+let searchTimer = 0, searchSeq = 0;
+const foldedHits = new Set<string>();
+
+function searchIn(dir: string) {
+  searchScope = dir;
+  sideView("search");
+  runSearch();
+}
+
+async function runSearch() {
+  const q = ($("search-input") as HTMLInputElement).value;
+  const ws = activeWs;
+  const seq = ++searchSeq;
+  if (!q || !ws) {
+    $("search-results").replaceChildren();
+    $("search-summary").textContent = searchScope ? `En ${searchScope}/` : "";
+    return;
+  }
+  $("search-summary").textContent = "Buscando…";
+  let hits: { path: string; line: number; text: string }[] = [];
+  try {
+    hits = await invoke("search", { path: ws, query: q, regex: searchRegex, case: searchCase });
+  } catch (e) {
+    if (seq === searchSeq) $("search-summary").textContent = String(e);
+    return;
+  }
+  if (seq !== searchSeq) return;
+  if (searchScope) hits = hits.filter((h) => h.path.startsWith(searchScope + "/"));
+  let re: RegExp | null = null;
+  try {
+    re = new RegExp(searchRegex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), searchCase ? "g" : "gi");
+  } catch {}
+  const byFile = new Map<string, typeof hits>();
+  for (const h of hits) byFile.set(h.path, [...(byFile.get(h.path) ?? []), h]);
+  const scope = searchScope ? ` en ${searchScope}/` : "";
+  $("search-summary").textContent = hits.length
+    ? `${hits.length}${hits.length >= 2000 ? "+" : ""} resultados en ${byFile.size} ficheros${scope}`
+    : `Sin resultados${scope}`;
+  const frag = document.createDocumentFragment();
+  for (const [path, list] of byFile) {
+    const i = path.lastIndexOf("/");
+    const head = el("div", "sfile");
+    const folded = foldedHits.has(path);
+    head.append(el("span", "tw", folded ? "›" : "⌄"), fileIcon(path), el("span", "", path.slice(i + 1)), el("span", "dir", i > 0 ? path.slice(0, i) : ""), el("span", "badge", String(list.length)));
+    head.onclick = () => {
+      folded ? foldedHits.delete(path) : foldedHits.add(path);
+      runSearch();
+    };
+    frag.append(head);
+    if (folded) continue;
+    for (const h of list) {
+      const r = el("div", "sline");
+      const text = h.text.replace(/\t/g, "  ");
+      const lead = text.length - text.trimStart().length;
+      highlight(r, text.trimStart(), re, lead);
+      r.title = `${path}:${h.line}`;
+      r.onclick = () => openPath(path, h.line);
+      frag.append(r);
+    }
+  }
+  $("search-results").replaceChildren(frag);
+}
+
+/// `text` with `re`'s matches in <mark>, cut to start near the first one.
+function highlight(into: HTMLElement, text: string, re: RegExp | null, _lead = 0) {
+  if (!re) {
+    into.textContent = text;
+    return;
+  }
+  re.lastIndex = 0;
+  const first = re.exec(text);
+  let start = first && first.index > 40 ? first.index - 20 : 0;
+  let s = start ? "…" + text.slice(start) : text;
+  const shift = start ? start - 1 : 0;
+  re.lastIndex = 0;
+  let last = 0;
+  for (const m of s.matchAll(re)) {
+    if (!m[0]) break;
+    if (shift && m.index! === 0) continue;
+    into.append(s.slice(last, m.index), el("mark", "", m[0]));
+    last = m.index! + m[0].length;
+  }
+  into.append(s.slice(last));
+}
+
+$("search-input").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(runSearch, 250);
+};
+$("search-input").onkeydown = (e) => {
+  if (e.key === "Enter") runSearch();
+  if (e.key === "Escape" && searchScope) {
+    searchScope = "";
+    runSearch();
+  }
+  if (e.altKey && e.metaKey && e.code === "KeyC") $("search-case").click();
+  if (e.altKey && e.metaKey && e.code === "KeyR") $("search-regex").click();
+};
+$("search-case").onclick = () => {
+  searchCase = !searchCase;
+  $("search-case").classList.toggle("on", searchCase);
+  runSearch();
+};
+$("search-regex").onclick = () => {
+  searchRegex = !searchRegex;
+  $("search-regex").classList.toggle("on", searchRegex);
+  runSearch();
+};
+
+// ── quick open (⌘P) ──
+
+function recents(): string[] {
+  return JSON.parse(localStorage.getItem("recent:" + activeWs) || "[]");
+}
+function pushRecent(rel: string) {
+  const r = [rel, ...recents().filter((x) => x !== rel)].slice(0, 20);
+  localStorage.setItem("recent:" + activeWs, JSON.stringify(r));
+}
+
+/// VS Code-like fuzzy match: the query's letters in order, preferring the
+/// file name, word starts and runs of consecutive letters.
+function fuzzy(q: string, path: string): { score: number; hits: number[] } | null {
+  const lp = path.toLowerCase();
+  const base = lp.lastIndexOf("/") + 1;
+  const tryFrom = (from: number) => {
+    const hits: number[] = [];
+    let score = 0, j = from;
+    for (const ch of q) {
+      if (ch === " ") continue;
+      const k = lp.indexOf(ch, j);
+      if (k < 0) return null;
+      const prev = lp[k - 1];
+      if (hits.length && hits[hits.length - 1] === k - 1) score += 6;
+      if (k === base || prev === "/" || prev === "." || prev === "_" || prev === "-" || (path[k] >= "A" && path[k] <= "Z")) score += 5;
+      if (k >= base) score += 3;
+      score += 1;
+      hits.push(k);
+      j = k + 1;
+    }
+    return { score: score - path.length * 0.02, hits };
+  };
+  const inName = tryFrom(base);
+  return inName ? { score: inName.score + 10, hits: inName.hits } : tryFrom(0);
+}
+
+let quickSel = 0;
+function quickItems() {
+  const raw = ($("quick-input") as HTMLInputElement).value.trim();
+  const m = raw.match(/^(.*?)(?::(\d+))?$/);
+  const q = (m?.[1] ?? raw).toLowerCase();
+  const line = m?.[2] ? Number(m[2]) : undefined;
+  if (!q) {
+    const rec = recents().filter((r) => fileList.includes(r));
+    const rest = fileList.filter((f) => !rec.includes(f)).slice(0, 50);
+    return { line, list: [...rec.map((p) => ({ path: p, hits: [] as number[], recent: true })), ...rest.map((p) => ({ path: p, hits: [] as number[], recent: false }))] };
+  }
+  const scored: { path: string; hits: number[]; score: number; recent: boolean }[] = [];
+  for (const f of fileList) {
+    const r = fuzzy(q, f);
+    if (r) scored.push({ path: f, hits: r.hits, score: r.score, recent: false });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return { line, list: scored.slice(0, 60) };
+}
+
+function marked(text: string, hits: Set<number>, offset: number): HTMLElement {
+  const span = el("span");
+  let run = "";
+  let on = false;
+  const flush = () => {
+    if (run) span.append(on ? el("span", "hl", run) : document.createTextNode(run));
+    run = "";
+  };
+  [...text].forEach((ch, i) => {
+    const h = hits.has(i + offset);
+    if (h !== on) {
+      flush();
+      on = h;
+    }
+    run += ch;
+  });
+  flush();
+  return span;
+}
+
+function renderQuick() {
+  const box = $("quick-list");
+  box.replaceChildren();
+  const { list } = quickItems();
+  quickSel = Math.min(quickSel, Math.max(0, list.length - 1));
+  let shownRecent = false, shownRest = false;
+  list.forEach((it, i) => {
+    if (it.recent && !shownRecent) {
+      box.append(el("div", "sep", "abiertos recientemente"));
+      shownRecent = true;
+    } else if (!it.recent && shownRecent && !shownRest) {
+      box.append(el("div", "sep", "ficheros"));
+      shownRest = true;
+    }
+    const slash = it.path.lastIndexOf("/");
+    const hits = new Set(it.hits);
+    const r = el("div", "item" + (i === quickSel ? " sel" : ""));
+    r.append(fileIcon(it.path), marked(it.path.slice(slash + 1), hits, slash + 1));
+    if (slash > 0) r.append(Object.assign(marked(it.path.slice(0, slash), hits, 0), { className: "dirpart" }));
+    r.onclick = () => {
+      quickSel = i;
+      quickGo();
+    };
+    box.append(r);
+  });
+  if (!list.length) box.append(el("div", "sep", "Sin coincidencias"));
+  box.querySelector(".item.sel")?.scrollIntoView({ block: "nearest" });
+}
+
+function quickGo() {
+  const { list, line } = quickItems();
+  const it = list[quickSel];
+  closeQuick();
+  if (it) openPath(it.path, line);
+}
+
+async function openQuick() {
+  if (!activeWs) return;
+  $("quick-wrap").hidden = false;
+  ($("quick-input") as HTMLInputElement).value = "";
+  quickSel = 0;
+  renderQuick();
+  $("quick-input").focus();
+  if (filesFor !== activeWs) {
+    await loadFiles(true);
+    renderQuick();
+  }
+}
+function closeQuick() {
+  $("quick-wrap").hidden = true;
+  terms.get(activeTab ?? "")?.term.focus();
+}
+$("quick-input").oninput = () => {
+  quickSel = 0;
+  renderQuick();
+};
+$("quick-input").onkeydown = (e) => {
+  const n = quickItems().list.length;
+  if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) quickSel = Math.min(quickSel + 1, n - 1);
+  else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) quickSel = Math.max(quickSel - 1, 0);
+  else if (e.key === "Enter") return quickGo();
+  else if (e.key === "Escape") return closeQuick();
+  else return;
+  e.preventDefault();
+  renderQuick();
+};
+$("quick-wrap").onmousedown = (e) => {
+  if (e.target === $("quick-wrap")) closeQuick();
+};
+
+type SideView = "explorer" | "search" | "changes";
+function sideView(v: SideView) {
+  if ($("ws-view").classList.contains("no-side")) toggleSide();
+  for (const k of ["explorer", "search", "changes"] as SideView[]) {
+    $("side-" + k).classList.toggle("on", k === v);
+    $(k + "-pane").hidden = k !== v;
+  }
+  localStorage.setItem("sideView", v);
+  if (v === "explorer") loadFiles();
+  if (v === "search") {
+    const input = $("search-input") as HTMLInputElement;
+    input.focus();
+    input.select();
+  }
+}
+$("side-explorer").onclick = () => sideView("explorer");
+$("side-search").onclick = () => sideView("search");
 $("side-changes").onclick = () => sideView("changes");
-$("side-files").onclick = () => sideView("files");
+
+// Drag the panel's left edge to resize it.
+$("side-grip").onmousedown = (e) => {
+  e.preventDefault();
+  const grip = $("side-grip");
+  grip.classList.add("drag");
+  const move = (m: MouseEvent) => {
+    const w = Math.max(220, Math.min(700, window.innerWidth - m.clientX));
+    document.documentElement.style.setProperty("--side-w", `${w}px`);
+    fitActive();
+  };
+  const up = () => {
+    grip.classList.remove("drag");
+    localStorage.setItem("sideW", getComputedStyle(document.documentElement).getPropertyValue("--side-w"));
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+};
+if (localStorage.getItem("sideW")) document.documentElement.style.setProperty("--side-w", localStorage.getItem("sideW")!);
+
 $("toggle-side").onclick = () => toggleSide();
 function toggleSide() {
   $("ws-view").classList.toggle("no-side");
@@ -715,7 +1217,11 @@ window.addEventListener("keydown", (e) => {
   let handled = true;
   if (k === "t") templateMenu($("new-tab"));
   else if (k === "w") activeTab && closeTab(activeTab);
-  else if (k === "k" || k === "p") openPalette();
+  else if (k === "p" && !e.shiftKey) openQuick();
+  else if (k === "k" || (k === "p" && e.shiftKey)) openPalette();
+  else if (e.shiftKey && k === "f") sideView("search");
+  else if (e.shiftKey && k === "e") sideView("explorer");
+  else if (e.shiftKey && k === "g") sideView("changes");
   else if (k === "e") setView(view === "board" ? "ws" : "board");
   else if (k === "\\") toggleSide();
   else if (e.shiftKey && (k === "]" || k === "}")) tabs.length && showTab(tabs[(i + 1) % tabs.length].id);
@@ -824,6 +1330,11 @@ window.addEventListener("focus", () => {
 setInterval(loadUsage, 5 * 60 * 1000);
 
 reload().then(() => {
+  const sv = localStorage.getItem("sideView") as SideView | null;
+  if (sv && sv !== "changes" && !$("ws-view").classList.contains("no-side")) {
+    sideView(sv);
+    terms.get(activeTab ?? "")?.term.focus();
+  }
   refreshGit();
   loadUsage();
 });

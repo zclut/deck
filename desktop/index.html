@@ -36,23 +36,38 @@
           <div id="term-exited" class="exited-bar"></div>
         </main>
         <aside id="side">
+          <div id="side-grip" title="Arrastra para cambiar el ancho"></div>
           <div class="seg">
-            <button id="side-changes" class="on">Changes <span id="changes-count"></span></button>
-            <button id="side-files">Files</button>
+            <button id="side-explorer" title="Explorer (⌘⇧E)">Explorer</button>
+            <button id="side-search" title="Search (⌘⇧F)">Search</button>
+            <button id="side-changes" class="on" title="Changes (⌘⇧G)">Changes <span id="changes-count"></span></button>
           </div>
-          <div id="changes-pane">
+          <div id="explorer-pane" class="pane" hidden>
+            <div class="pane-head">
+              <span id="explorer-root" class="grow"></span>
+              <button id="refresh-files" class="icon" title="Recargar">↻</button>
+              <button id="collapse-all" class="icon" title="Plegar carpetas">⊟</button>
+              <button id="reveal-btn" class="icon" title="Mostrar en Finder">↗</button>
+            </div>
+            <div id="explorer" tabindex="0"></div>
+          </div>
+          <div id="search-pane" class="pane" hidden>
+            <div class="search-box">
+              <input id="search-input" placeholder="Buscar" spellcheck="false" />
+              <button id="search-case" class="toggle" title="Distinguir mayúsculas (⌥⌘C)">Aa</button>
+              <button id="search-regex" class="toggle" title="Expresión regular (⌥⌘R)">.*</button>
+            </div>
+            <div id="search-summary" class="muted"></div>
+            <div id="search-results"></div>
+          </div>
+          <div id="changes-pane" class="pane">
             <div id="branch-line" class="muted"></div>
             <div id="changes"></div>
             <div class="commit">
-              <textarea id="commit-msg" rows="3" placeholder="Mensaje del commit"></textarea>
+              <textarea id="commit-msg" rows="3" placeholder="Mensaje del commit (⌘⏎)"></textarea>
               <label class="check"><input type="checkbox" id="commit-all" /> Incluir todo (git add -A)</label>
               <button id="commit-btn" class="primary">Commit</button>
             </div>
-          </div>
-          <div id="files-pane" hidden>
-            <input id="files-filter" placeholder="Filtrar ficheros" />
-            <div id="files"></div>
-            <button id="reveal-btn">↗ Finder</button>
           </div>
         </aside>
       </section>
@@ -70,10 +85,17 @@
       </section>
 
       <div id="menu" class="popup" hidden></div>
+      <div id="quick-wrap" class="overlay" hidden>
+        <div id="quick" class="finder">
+          <input id="quick-input" placeholder="Buscar ficheros por nombre (añade :línea para ir a una línea)" spellcheck="false" />
+          <div id="quick-list" class="finder-list"></div>
+        </div>
+      </div>
+      <div id="ctx" class="popup" hidden></div>
       <div id="palette-wrap" class="overlay" hidden>
-        <div id="palette">
+        <div id="palette" class="finder">
           <input id="palette-input" placeholder="Ir a workspace o tab…" />
-          <div id="palette-list"></div>
+          <div id="palette-list" class="finder-list"></div>
         </div>
       </div>
       <div id="confirm-wrap" class="overlay" hidden>

@@ -145,9 +145,9 @@ Your projects and tabs are saved to `~/.config/deck/state.toml`. Deck saves your
 
 `desktop/` is Deck as a macOS window (Tauri + xterm.js). It is one more client of the same `deck daemon`: same projects (`state.toml`), same sessions and agent hooks, so the TUI and the app show the same consoles.
 
-- **Workspace view**: projects → folders → branches in the sidebar, tabs on top, real terminal in the middle, Changes (stage, commit) and Files on the right.
+- **Workspace view**: projects → folders → branches in the sidebar, tabs on top, real terminal in the middle. On the right, like VS Code: Explorer (file tree with git colors), Search in files and Changes (stage, commit).
 - **Board view** (`⌘E`): every open console as a live card; the ones waiting for you go first.
-- `⌘T` new tab · `⌘W` close · `⌘1…9` switch tab · `⌘K` go to a workspace or tab · `⌘\` toggle the right panel.
+- `⌘P` open a file by name (`name:42` goes to a line) · `⌘⇧F` search in files · `⌘⇧E` explorer · `⌘⇧G` changes · `⌘T` new tab · `⌘W` close · `⌘1…9` switch tab · `⌘K` go to a workspace or tab · `⌘\` toggle the right panel.
 
 It needs the `deck` binary installed (it looks in `$PATH`, `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `$DECK_BIN`). Build it with:
 
