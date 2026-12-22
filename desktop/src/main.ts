@@ -8,10 +8,15 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { handleKey, matches, registerAction } from "./keymap";
-import { loadSettings, renderSettings } from "./settings";
+import { loadSettings, registerSettingsSection, renderSettings } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
 import { decorate, emptyDirs, initFileOps, isEditing, loadEmptyDirs, menuItems } from "./fileops";
+import "./automation.css";
+import { setCtx } from "./ext";
+import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntries, openAgentsEditor } from "./integrations";
+import { initBots, renderBots } from "./bots";
+import { initTasks, renderTasks } from "./tasks";
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -154,6 +159,8 @@ function agentOf(t: TabInfo): AgentState | null {
 }
 
 function icon(kind: string): HTMLElement {
+  const custom = iconForKind(kind);
+  if (custom) return custom;
   if (kind === "claude") return el("span", "ico claude", "✻");
   if (kind === "codex") return el("span", "ico codex", "✻");
   if (kind === "gemini") return el("span", "ico", "✦");
@@ -435,24 +442,41 @@ async function closeTab(id: string) {
 function templateMenu(anchor: HTMLElement) {
   const m = $("menu");
   m.replaceChildren();
-  tree.templates.forEach((t, i) => {
+  // Detected templates, except the agents set up by hand (those replace them).
+  const entries = [
+    ...tree.templates
+      .filter((t) => t.kind === "shell" || !coversTemplate(t.label))
+      .map((t) => ({ icon: icon(t.kind), label: t.label, sub: "", go: () => newTab(t.label) })),
+    ...menuEntries(),
+  ];
+  entries.forEach((t, i) => {
     const it = el("div", "item");
-    it.append(icon(t.kind), el("span", "", t.label), el("span", "k", String(i + 1)));
+    it.append(t.icon, el("span", "", t.label));
+    if (t.sub) it.append(el("span", "sub", t.sub));
+    if (i < 9) it.append(el("span", "k", String(i + 1)));
     it.onclick = () => {
       m.hidden = true;
-      newTab(t.label);
+      t.go();
     };
     m.append(it);
   });
+  m.append(el("div", "sep"));
+  const cfg = el("div", "item");
+  cfg.append(el("span", "ico muted", "⚙"), el("span", "", "Configurar agentes…"));
+  cfg.onclick = () => {
+    m.hidden = true;
+    openAgentsEditor();
+  };
+  m.append(cfg);
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.min(r.left, window.innerWidth - 200)}px`;
   m.style.top = `${r.bottom + 4}px`;
   m.hidden = false;
   const keys = (e: KeyboardEvent) => {
     const n = Number(e.key);
-    if (n >= 1 && n <= tree.templates.length) {
+    if (n >= 1 && n <= Math.min(9, entries.length)) {
       m.hidden = true;
-      newTab(tree.templates[n - 1].label);
+      entries[n - 1].go();
     } else if (e.key !== "Escape") return;
     m.hidden = true;
     e.preventDefault();
@@ -1057,6 +1081,28 @@ registerSideView({
   },
 });
 registerSideView({ id: "changes", title: "Control de código fuente", icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
+registerSideView({ id: "bots", title: "Bots", icon: ICON.bot, pane: "bots-pane", onShow: () => renderBots() });
+registerSideView({ id: "tasks", title: "Tareas programadas", icon: ICON.clock, pane: "tasks-pane", onShow: () => renderTasks() });
+
+// Agents set up by hand: a section of the settings page.
+registerSettingsSection({
+  id: "agents",
+  title: "Agentes",
+  render: (host) => {
+    host.replaceChildren();
+    const intro = el("p", "muted", "Claude, Codex, Copilot, Antigravity… añadidos a mano: comando, argumentos y cómo recibe el prompt.");
+    const list = el("div", "agents-list");
+    for (const i of integrations) {
+      const r = el("div", "row");
+      r.append(el("span", "grow", i.name), el("span", i.found ? "muted" : "warn-text", i.found ? (i.resolved ?? i.command) : i.command ? "no encontrado" : "sin comando"));
+      r.onclick = () => openAgentsEditor(i.id);
+      list.append(r);
+    }
+    const btn = el("button", "primary", "Editar agentes…");
+    btn.onclick = () => openAgentsEditor();
+    host.append(intro, list, btn);
+  },
+});
 
 let curSide = localStorage.getItem("sideView") || "changes";
 const sideHidden = () => $("ws-view").classList.contains("no-side");
@@ -1079,6 +1125,25 @@ function sideView(v: string) {
   drawSide();
   sideViews().find((d) => d.id === v)?.onShow?.();
 }
+// Agents set up by hand, bots and scheduled tasks (integrations.ts, bots.ts, tasks.ts).
+setCtx({
+  workspaces: () => allWs().map(({ f, w }) => ({ path: w.path, label: `${f.name} · ${w.branch}` })),
+  activeWs: () => activeWs,
+  termSize: () => {
+    const t = activeTab ? terms.get(activeTab) : undefined;
+    return t?.opened ? t.size() : { rows: 40, cols: 120 };
+  },
+  focusTab: async (ws, id) => {
+    await reload();
+    if (ws !== activeWs) selectWs(ws);
+    showTab(id);
+  },
+  toast,
+  confirm: confirmBox,
+});
+loadIntegrations().then(() => renderTabs());
+initBots($("bots-pane"));
+initTasks($("tasks-pane"));
 
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {

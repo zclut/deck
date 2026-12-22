@@ -256,3 +256,7 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-3); border: 1px solid var(--line-2);
   padding: 8px 14px; border-radius: 9px; z-index: 40; max-width: 70vw; }
 #tabs::-webkit-scrollbar { display: none; }
+.agents-list { margin: 10px 0 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.agents-list .row { border-radius: 0; padding: 7px 10px; gap: 12px; }
+.agents-list .row + .row { border-top: 1px solid var(--line); }
+.warn-text { color: var(--warn); }
