@@ -290,6 +290,7 @@ function renderTabs() {
     b.append(icon(t.kind), el("span", "", t.name), dotFor(t), x);
     b.onclick = () => showTab(t.id);
     middleClose(b, () => closeTab(t.id));
+    dragTab(b, t.id);
     bar.append(b);
   });
   for (const id of openPages) {
@@ -314,6 +315,67 @@ function renderTabs() {
   const file = tabs.find((t) => t.id === activeTab)?.file;
   if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
+}
+
+/// Reorder terminal tabs by dragging them (with the mouse: HTML5 drag and
+/// drop does not reach the page while Tauri takes file drops).
+function dragTab(tab: HTMLElement, id: string) {
+  tab.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(".x")) return;
+    const x0 = e.clientX;
+    let dragging = false;
+    let to = -1;
+    const bar = $("tabs");
+    const peers = () => [...bar.querySelectorAll<HTMLElement>(".tab:not(.page):not(.dtab)")];
+    const clear = () => peers().forEach((p) => p.classList.remove("drop-before", "drop-after"));
+    const move = (ev: MouseEvent) => {
+      if (!dragging && Math.abs(ev.clientX - x0) < 5) return;
+      if (!dragging) {
+        dragging = true;
+        tab.classList.add("dragging");
+        document.body.classList.add("tab-dragging");
+      }
+      const list = peers();
+      clear();
+      to = list.length;
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i].getBoundingClientRect();
+        if (ev.clientX < r.left + r.width / 2) {
+          to = i;
+          break;
+        }
+      }
+      if (to < list.length) list[to].classList.add("drop-before");
+      else list[list.length - 1]?.classList.add("drop-after");
+    };
+    const up = async () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (!dragging) return;
+      tab.classList.remove("dragging");
+      document.body.classList.remove("tab-dragging");
+      clear();
+      // The click that ends a drag must not also pick the tab.
+      const eat = (c: MouseEvent) => c.stopPropagation();
+      window.addEventListener("click", eat, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", eat, { capture: true }), 0);
+      const tabs = currentWs()?.tabs;
+      const from = tabs?.findIndex((t) => t.id === id) ?? -1;
+      if (!tabs || from < 0) return;
+      const dest = to > from ? to - 1 : to;
+      if (dest === from) return;
+      tabs.splice(dest, 0, ...tabs.splice(from, 1));
+      renderTabs();
+      try {
+        await invoke("move_tab", { id, to: dest });
+      } catch (err) {
+        toast(err);
+      }
+      reload();
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  });
 }
 
 /// Close on a middle click, like a browser's (and VS Code's) tabs.
@@ -487,15 +549,34 @@ function commandForm(anchor: HTMLElement) {
   const m = $("menu");
   m.replaceChildren();
   const f = el("div", "cmd-form");
+
+  const head = el("div", "cf-head");
+  const badge = el("div", "cf-badge");
+  badge.innerHTML = $("cmd-btn").innerHTML;
+  const txt = el("div");
+  txt.append(el("div", "cf-title", "Nuevo comando"), el("div", "cf-sub", "Se abre en una tab nueva del workspace"));
+  head.append(badge, txt);
+
   const name = el("input") as HTMLInputElement;
-  name.placeholder = "Nombre (p. ej. tests)";
+  name.placeholder = "tests";
   const run = el("input") as HTMLInputElement;
-  run.placeholder = "Comando (p. ej. cargo test)";
+  run.placeholder = "cargo test --workspace";
   run.spellcheck = name.spellcheck = false;
-  const save = el("button", "primary", "Guardar y ejecutar");
-  const cancel = el("button", "", "Cancelar");
+  const nameRow = el("label", "", "Nombre");
+  nameRow.append(name);
+  const shell = el("div", "cf-shell");
+  shell.append(el("span", "", "$"), run);
+  const runRow = el("label", "", "Comando");
+  runRow.append(shell, el("span", "cf-hint", "Se ejecuta con tu shell: pipes, alias y && funcionan."));
+
+  const save = el("button", "primary") as HTMLButtonElement;
+  save.append("Guardar y ejecutar", el("kbd", "", "⏎"));
+  const cancel = el("button", "");
+  cancel.append("Cancelar", el("kbd", "", "esc"));
+  const sync = () => (save.disabled = !name.value.trim() || !run.value.trim());
+  sync();
   const go = async () => {
-    if (!name.value.trim() || !run.value.trim()) return toast("Pon nombre y comando");
+    if (save.disabled) return (name.value.trim() ? run : name).focus();
     try {
       await invoke("command_add", { name: name.value, run: run.value });
       m.hidden = true;
@@ -506,15 +587,18 @@ function commandForm(anchor: HTMLElement) {
   };
   save.onclick = go;
   cancel.onclick = () => (m.hidden = true);
-  for (const i of [name, run])
+  for (const i of [name, run]) {
+    i.oninput = sync;
     i.onkeydown = (e) => {
-      if (e.key === "Enter") go();
+      if (e.key === "Enter") i === name && !run.value.trim() ? run.focus() : go();
       else if (e.key === "Escape") m.hidden = true;
       e.stopPropagation();
     };
-  const btns = el("div", "row-btns");
-  btns.append(cancel, save);
-  f.append(el("div", "sep", "Se guarda en config.toml para todos los proyectos"), name, run, btns);
+  }
+  const foot = el("div", "cf-foot");
+  foot.append(el("span", "grow", "Guardado en config.toml"), cancel, save);
+
+  f.append(head, nameRow, runRow, foot);
   m.append(f);
   placeMenu(m, anchor);
   name.focus();

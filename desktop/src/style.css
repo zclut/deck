@@ -113,10 +113,34 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 .tab .x:hover { opacity: 1; background: var(--bg-3); }
 .ico { font-family: var(--mono); font-size: 12px; }
 #new-tab { margin-bottom: 4px; }
+.tab.dragging { opacity: .5; }
+body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-select: none; }
+.tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
 #cmd-btn { margin: 0 6px 4px 0; display: grid; place-items: center; color: var(--text-3); }
 #cmd-btn:hover, #cmd-btn.on { color: var(--text); }
-.cmd-form { display: flex; flex-direction: column; gap: 6px; padding: 6px; width: 300px; }
-.cmd-form .row-btns { display: flex; gap: 6px; justify-content: flex-end; }
+/* new saved command */
+.cmd-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 10px; width: 380px; }
+.cmd-form .cf-head { display: flex; align-items: center; gap: 10px; }
+.cmd-form .cf-badge { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.cmd-form .cf-title { font-weight: 600; font-size: 13px; color: var(--text); }
+.cmd-form .cf-sub { font-size: 11.5px; color: var(--text-3); margin-top: 1px; }
+.cmd-form label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 600; color: var(--text-2);
+  text-transform: uppercase; letter-spacing: .04em; }
+.cmd-form input { width: 100%; padding: 7px 9px; font-size: 13px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.cmd-form .cf-shell { display: flex; align-items: center; background: var(--bg); border: 1px solid var(--line-2);
+  border-radius: var(--radius); padding-left: 9px; }
+.cmd-form .cf-shell:focus-within { border-color: var(--accent); }
+.cmd-form .cf-shell span { font: 600 13px var(--mono); color: var(--ok); }
+.cmd-form .cf-shell input { border: 0; background: transparent; font-family: var(--mono); font-size: 12.5px; padding-left: 7px; }
+.cmd-form .cf-hint { font-size: 11px; font-weight: 400; color: var(--text-3); text-transform: none; letter-spacing: 0; }
+.cmd-form .cf-foot { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--line); margin: 2px -12px 0;
+  padding: 10px 12px 0; }
+.cmd-form .cf-foot .grow { flex: 1; font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.cmd-form .cf-foot button { padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
+.cmd-form .cf-foot button.primary:disabled { opacity: .45; filter: none; cursor: default; }
+.cmd-form kbd { font: 10.5px var(--mono); opacity: .7; margin-left: 6px; }
 #menu .item .run { font: 11px var(--mono); color: var(--text-3); margin-left: auto; max-width: 160px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tabbar .spacer { flex: 1; align-self: stretch; }

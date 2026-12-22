@@ -353,6 +353,24 @@ fn close_tab(b: State<Backend>, id: String) -> Res<()> {
     b.save(&projects, active)
 }
 
+/// Move a tab to position `to` of its workspace (drag in the tab bar).
+#[tauri::command]
+fn move_tab(b: State<Backend>, id: String, to: usize) -> Res<()> {
+    let (mut projects, active) = b.load()?;
+    for w in projects.iter_mut().flat_map(|p| &mut p.folders).flat_map(|f| &mut f.workspaces) {
+        if let Some(i) = w.tabs.iter().position(|t| t.id == id) {
+            let shown = w.tabs.get(w.active_tab).map(|t| t.id.clone());
+            let tab = w.tabs.remove(i);
+            w.tabs.insert(to.min(w.tabs.len()), tab);
+            if let Some(shown) = shown {
+                w.active_tab = w.tabs.iter().position(|t| t.id == shown).unwrap_or(0);
+            }
+            return b.save(&projects, active);
+        }
+    }
+    Err("tab not found".into())
+}
+
 /// Remember the tab shown last in a workspace.
 #[tauri::command]
 fn select_tab(b: State<Backend>, id: String) -> Res<()> {
@@ -701,7 +719,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
+            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::set_settings,
