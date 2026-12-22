@@ -113,11 +113,12 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 .tab .x:hover { opacity: 1; background: var(--bg-3); }
 .ico { font-family: var(--mono); font-size: 12px; }
 #new-tab { margin-bottom: 4px; }
-.tab.dragging { opacity: .5; }
+.tab.dragging { position: relative; z-index: 3; background: var(--bg-3); color: var(--text); box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
+.tab.shifting { transition: transform .15s ease; }
 body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-select: none; }
-.tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
-.tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
-#cmd-btn { margin: 0 6px 4px 0; display: grid; place-items: center; color: var(--text-3); }
+#cmd-btn { margin: 0 8px 4px 0; display: flex; align-items: center; gap: 4px; padding: 3px 9px; font-size: 12px;
+  color: var(--text-2); border: 1px solid var(--line-2); border-radius: 6px; white-space: nowrap; }
+#cmd-btn .plus { font-size: 14px; line-height: 1; color: var(--text-3); }
 #cmd-btn:hover, #cmd-btn.on { color: var(--text); }
 /* new saved command */
 .cmd-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 10px; width: 380px; }

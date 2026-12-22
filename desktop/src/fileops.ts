@@ -383,12 +383,16 @@ function rowDrags() {
     if (!start) return;
     if (!ghost) {
       if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
-      ghost = el("div", "fo-ghost", baseOf(start.rel));
+      ghost = el("div", "fo-ghost");
+      const src = box.querySelector<HTMLElement>(`.node[data-path="${CSS.escape(start.rel)}"]`);
+      const fi = src?.querySelector(".fi");
+      if (fi) ghost.append(fi.cloneNode(true));
+      ghost.append(el("span", "nm", baseOf(start.rel)));
+      src?.classList.add("fo-src");
       document.body.append(ghost);
       document.body.classList.add("fo-dragging");
     }
-    ghost.style.left = `${e.clientX + 12}px`;
-    ghost.style.top = `${e.clientY + 8}px`;
+    ghost.style.transform = `translate(${e.clientX + 10}px, ${e.clientY - 11}px)`;
     target = targetAt(e.clientX, e.clientY);
     const copying = e.altKey;
     const bad = target?.kind === "folder" && !copying && pointless(start.rel, target.rel);
@@ -401,6 +405,7 @@ function rowDrags() {
     if (!s || !ghost) return;
     ghost.remove();
     ghost = null;
+    $("explorer").querySelectorAll(".fo-src").forEach((n) => n.classList.remove("fo-src"));
     document.body.classList.remove("fo-dragging");
     clearHighlight();
     // The click that ends a drag must not open the row.

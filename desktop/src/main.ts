@@ -324,48 +324,50 @@ function dragTab(tab: HTMLElement, id: string) {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".x")) return;
     const x0 = e.clientX;
     let dragging = false;
-    let to = -1;
-    const bar = $("tabs");
-    const peers = () => [...bar.querySelectorAll<HTMLElement>(".tab:not(.page):not(.dtab)")];
-    const clear = () => peers().forEach((p) => p.classList.remove("drop-before", "drop-after"));
+    const list = [...$("tabs").querySelectorAll<HTMLElement>(".tab:not(.page):not(.dtab)")];
+    const from = list.indexOf(tab);
+    if (from < 0) return;
+    const rects = list.map((t) => t.getBoundingClientRect());
+    const gap = from + 1 < rects.length ? rects[from + 1].left - rects[from].right : 2;
+    const step = rects[from].width + gap;
+    let dest = from;
     const move = (ev: MouseEvent) => {
       if (!dragging && Math.abs(ev.clientX - x0) < 5) return;
       if (!dragging) {
         dragging = true;
         tab.classList.add("dragging");
         document.body.classList.add("tab-dragging");
+        list.forEach((t) => t !== tab && t.classList.add("shifting"));
       }
-      const list = peers();
-      clear();
-      to = list.length;
-      for (let i = 0; i < list.length; i++) {
-        const r = list[i].getBoundingClientRect();
-        if (ev.clientX < r.left + r.width / 2) {
-          to = i;
-          break;
-        }
-      }
-      if (to < list.length) list[to].classList.add("drop-before");
-      else list[list.length - 1]?.classList.add("drop-after");
+      // The tab follows the mouse inside the bar; the others make room.
+      const min = rects[0].left - rects[from].left;
+      const max = rects[rects.length - 1].right - rects[from].right;
+      const dx = Math.max(min, Math.min(max, ev.clientX - x0));
+      tab.style.transform = `translateX(${dx}px)`;
+      const mid = rects[from].left + rects[from].width / 2 + dx;
+      dest = 0;
+      rects.forEach((r, i) => {
+        if (i !== from && r.left + r.width / 2 < mid) dest++;
+      });
+      list.forEach((t, i) => {
+        if (t === tab) return;
+        const shift = from < i && i <= dest ? -step : dest <= i && i < from ? step : 0;
+        t.style.transform = shift ? `translateX(${shift}px)` : "";
+      });
     };
     const up = async () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       if (!dragging) return;
-      tab.classList.remove("dragging");
       document.body.classList.remove("tab-dragging");
-      clear();
       // The click that ends a drag must not also pick the tab.
       const eat = (c: MouseEvent) => c.stopPropagation();
       window.addEventListener("click", eat, { capture: true, once: true });
       setTimeout(() => window.removeEventListener("click", eat, { capture: true }), 0);
       const tabs = currentWs()?.tabs;
-      const from = tabs?.findIndex((t) => t.id === id) ?? -1;
-      if (!tabs || from < 0) return;
-      const dest = to > from ? to - 1 : to;
-      if (dest === from) return;
-      tabs.splice(dest, 0, ...tabs.splice(from, 1));
+      if (tabs && dest !== from) tabs.splice(dest, 0, ...tabs.splice(from, 1));
       renderTabs();
+      if (!tabs || dest === from) return;
       try {
         await invoke("move_tab", { id, to: dest });
       } catch (err) {
@@ -552,7 +554,7 @@ function commandForm(anchor: HTMLElement) {
 
   const head = el("div", "cf-head");
   const badge = el("div", "cf-badge");
-  badge.innerHTML = $("cmd-btn").innerHTML;
+  badge.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5l7 7-7 7"/><path d="M13 19h6"/></svg>`;
   const txt = el("div");
   txt.append(el("div", "cf-title", "Nuevo comando"), el("div", "cf-sub", "Se abre en una tab nueva del workspace"));
   head.append(badge, txt);
