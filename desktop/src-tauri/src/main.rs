@@ -361,6 +361,16 @@ fn close_tab(b: State<Backend>, id: String) -> Res<()> {
     b.save(&projects, active)
 }
 
+/// A text file's contents, for the Markdown preview (up to 5 MB).
+#[tauri::command]
+fn read_text(path: PathBuf) -> Res<String> {
+    let meta = std::fs::metadata(&path).map_err(err)?;
+    if meta.len() > 5 * 1024 * 1024 {
+        return Err("el fichero es demasiado grande para la vista previa".into());
+    }
+    std::fs::read_to_string(&path).map_err(err)
+}
+
 /// Errors of the page, printed where `cargo tauri dev` runs (debug builds).
 #[tauri::command]
 fn dev_log(msg: String) {
@@ -735,7 +745,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, select_tab, git_status, stage, commit,
+            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_remove,
             projects::folder_rename, projects::folder_remove,

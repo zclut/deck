@@ -19,6 +19,7 @@ import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
 import { installDropdowns } from "./dropdown";
+import { previewKind, renderPreview } from "./preview";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -1113,6 +1114,16 @@ $("reveal-btn").onclick = () => activeWs && invoke("reveal", { path: activeWs })
 async function openPath(rel: string, line?: number) {
   const ws = activeWs;
   if (!ws) return;
+  // Images, GIFs, videos, audio, PDFs and Markdown: a preview tab inside Deck.
+  if (previewKind(rel) && line == null) {
+    pushRecent(rel);
+    return openPreview(ws, rel);
+  }
+  return openInEditor(ws, rel, line);
+}
+
+/// Open `rel` of workspace `ws` in its editor tab (or its own app).
+async function openInEditor(ws: string, rel: string, line?: number) {
   try {
     const id = await invoke<string | null>("open_path", { ws, rel, line: line ?? null });
     pushRecent(rel);
@@ -1124,6 +1135,28 @@ async function openPath(rel: string, line?: number) {
     toast(e);
   }
 }
+
+/// A preview page for `rel` of workspace `ws` (one per file).
+function openPreview(ws: string, rel: string) {
+  const abs = rel.startsWith("/") ? rel : `${ws}/${rel}`;
+  const id = "pv:" + abs;
+  if (!PAGES[id]) {
+    const kind = previewKind(abs);
+    PAGES[id] = {
+      title: abs.slice(abs.lastIndexOf("/") + 1),
+      icon: kind === "markdown" ? ICON.files : ICON.image,
+      render: (host) =>
+        renderPreview(host, abs, {
+          open: (other) => (previewKind(other) ? openPreview(ws, other) : openInEditor(ws, relTo(ws, other))),
+          edit: (file) => openInEditor(ws, relTo(ws, file)),
+          external: (url) => invoke("open_file", { path: url }).catch(toast),
+          toast,
+        }),
+    };
+  }
+  openPage(id);
+}
+const relTo = (ws: string, abs: string) => (abs.startsWith(ws + "/") ? abs.slice(ws.length + 1) : abs);
 
 // ── search in files ──
 
@@ -1578,6 +1611,7 @@ function closePage(id: string) {
     ph.replaceChildren();
   }
   if (activePage === id) activePage = null;
+  if (id.startsWith("pv:")) delete PAGES[id];
   renderTabs();
 }
 $("open-settings").onclick = () => openPage("settings");
