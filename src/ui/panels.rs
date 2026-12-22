@@ -266,8 +266,9 @@ pub fn sidebar(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
                 }
                 targets.push(Some(Target::Workspace(r)));
                 lines.push(if sel && focused { theme::highlight(head) } else { head });
-                // The active workspace also shows its tabs / state.
-                if is_active {
+                // Its tabs / state: always for the active workspace, and for
+                // any other with a console open.
+                if is_active || ws.summary().running > 0 {
                     let mut detail = vec![Span::raw(format!("{indent}  "))];
                     detail.extend(card_detail(ws, app.tick));
                     let detail = ellipsize(Line::from(detail), width as usize);

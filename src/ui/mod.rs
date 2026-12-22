@@ -679,4 +679,32 @@ mod tests {
         assert_eq!(r.y, 18, "on the panel's bottom edge");
         assert!(lines[18].contains("↗"), "{}", lines[18]);
     }
+
+    #[test]
+    fn workspaces_with_open_consoles_always_show_them() {
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        // Every tab of the other workspaces closed: only the active one has a card line.
+        let active = app.active;
+        for (pi, p) in app.projects.iter_mut().enumerate() {
+            for (fi, fo) in p.folders.iter_mut().enumerate() {
+                for (wi, ws) in fo.workspaces.iter_mut().enumerate() {
+                    if (pi, fi, wi) != (active.project, active.folder, active.workspace) {
+                        for t in &mut ws.tabs {
+                            t.status = crate::model::TabStatus::Exited(0);
+                        }
+                    }
+                }
+            }
+        }
+        // Fake workspaces aren't on disk: their card line says "missing".
+        let cards = |app: &App| render(app, 140, 30).lines().filter(|l| l.contains("missing")).count();
+        let before = cards(&app);
+        // Open a console in another workspace (tienda › backend › dev): its line appears.
+        let other = &mut app.projects[1].folders[0].workspaces[0];
+        assert_eq!(other.name, "dev");
+        for t in &mut other.tabs {
+            t.status = crate::model::TabStatus::Running;
+        }
+        assert_eq!(cards(&app), before + 1, "{}", render(&app, 140, 30));
+    }
 }
