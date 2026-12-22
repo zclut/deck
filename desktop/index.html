@@ -11,6 +11,8 @@
       <section id="ws-view">
         <nav id="sidebar">
           <div class="drag-strip" data-tauri-drag-region></div>
+          <section class="lsec" id="lsec-bots"><div id="bots-pane" class="pane"></div></section>
+          <section class="lsec" id="lsec-tasks"><div id="tasks-pane" class="pane"></div></section>
           <div class="side-title" data-tauri-drag-region>Projects</div>
           <div id="tree"></div>
         </nav>
@@ -30,7 +32,7 @@
         </main>
         <aside id="side">
           <div id="side-grip" title="Arrastra para cambiar el ancho"></div>
-          <div id="side-head" data-tauri-drag-region></div>
+          <nav id="activity" data-tauri-drag-region></nav>
           <div id="explorer-pane" class="pane" hidden>
             <div class="pane-head">
               <span id="explorer-root" class="grow"></span>
@@ -50,10 +52,7 @@
             <div id="search-results"></div>
           </div>
           <div id="changes-pane" class="pane"></div>
-          <div id="bots-pane" class="pane" hidden></div>
-          <div id="tasks-pane" class="pane" hidden></div>
         </aside>
-        <nav id="activity" data-tauri-drag-region></nav>
       </section>
 
       <footer id="statusbar">

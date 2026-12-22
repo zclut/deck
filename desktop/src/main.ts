@@ -1030,8 +1030,6 @@ registerSideView({
   },
 });
 registerSideView({ id: "changes", title: "Control de código fuente", icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
-registerSideView({ id: "bots", title: "Bots", icon: ICON.bot, pane: "bots-pane", onShow: () => renderBots() });
-registerSideView({ id: "tasks", title: "Tareas programadas", icon: ICON.clock, pane: "tasks-pane", onShow: () => renderTasks() });
 
 // Agents set up by hand: a section of the settings page.
 registerSettingsSection({
@@ -1063,10 +1061,7 @@ function drawSide() {
     const pane = document.getElementById(d.pane);
     if (pane) pane.hidden = d.id !== curSide;
   }
-  $("side-head").textContent = sideViews().find((d) => d.id === curSide)?.title ?? "";
-  // These panes draw their own header (with actions), like VS Code's.
-  $("side-head").hidden = ["changes", "bots", "tasks"].includes(curSide);
-  renderActivityBar($("activity"), sideHidden() ? null : curSide, (id) => (id === curSide && !sideHidden() ? toggleSide() : sideView(id)));
+  renderActivityBar($("activity"), curSide, (id) => sideView(id));
 }
 
 function sideView(v: string) {
@@ -1095,6 +1090,20 @@ setCtx({
 loadIntegrations().then(() => renderTabs());
 initBots($("bots-pane"));
 initTasks($("tasks-pane"));
+renderBots();
+renderTasks();
+
+// Bots and Tareas fold from their header, like VS Code's sidebar sections.
+for (const id of ["lsec-bots", "lsec-tasks"]) {
+  const sec = $(id);
+  if (localStorage.getItem(id) === "0") sec.classList.add("folded");
+  sec.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    if (!t.closest(".pane-head") || t.closest("button")) return;
+    sec.classList.toggle("folded");
+    localStorage.setItem(id, sec.classList.contains("folded") ? "0" : "1");
+  });
+}
 
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
