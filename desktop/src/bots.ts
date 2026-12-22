@@ -15,7 +15,6 @@ export interface Bot {
 }
 
 export let bots: Bot[] = [];
-let editing: Bot | null = null;
 let pane: HTMLElement;
 
 export async function loadBots() {
@@ -48,8 +47,7 @@ export function renderBots() {
   const head = el("div", "pane-head");
   head.append(el("span", "grow", "Bots"), button("+", "Nuevo bot", blank, "lsec-btn"));
   const body = el("div", "auto-body");
-  if (editing) body.append(form(editing));
-  else if (!bots.length) {
+  if (!bots.length) {
     const add = el("button", "lnav-new", "+ New bot");
     add.title = "Un bot guarda un agente con un prompt concreto. Ejecútalo con un clic o prográmalo en Automations.";
     add.onclick = blank;
@@ -80,52 +78,70 @@ export function renderBots() {
   pane.replaceChildren(head, body);
 }
 
+/// New or edit: a modal over the app.
 function edit(b: Bot) {
-  editing = b;
-  renderBots();
-  (pane.querySelector(".auto-form input") as HTMLInputElement | null)?.focus();
+  const wrap = el("div", "overlay bot-wrap");
+  const box = el("div", "modal bot-modal");
+  const close = () => {
+    wrap.remove();
+    window.removeEventListener("keydown", esc, true);
+  };
+  const esc = (e: KeyboardEvent) => {
+    // The agents editor, opened from here, closes first.
+    if (e.key !== "Escape" || document.getElementById("agents-wrap")?.hidden === false) return;
+    e.stopPropagation();
+    close();
+  };
+  window.addEventListener("keydown", esc, true);
+  wrap.onmousedown = (e) => e.target === wrap && close();
+  box.append(form(b, close));
+  wrap.append(box);
+  document.getElementById("app")!.append(wrap);
+  (box.querySelector("input") as HTMLInputElement | null)?.focus();
 }
 
-function form(b: Bot): HTMLElement {
-  const f = el("div", "auto-form");
-  f.append(el("div", "auto-title", b.id ? "Editar bot" : "Nuevo bot"));
+function form(b: Bot, close: () => void): HTMLElement {
+  const f = el("div", "bot-form");
+  const head = el("div", "modal-head");
+  head.append(el("span", "grow", b.id ? "Editar bot" : "Nuevo bot"), button("✕", "Cerrar (Esc)", close));
+  const body = el("div", "auto-form bot-body");
+  body.append(el("p", "f-hint", "Un bot guarda un agente con un prompt concreto. Ejecútalo con un clic o prográmalo en Automations."));
   const name = input(b.name, "Revisor de PR");
   name.oninput = () => (b.name = name.value);
-  f.append(field("Nombre", name));
+  body.append(field("Nombre", name));
   const usable = integrations.filter((i) => i.command.trim() || i.id === b.agent);
   const agent = select(usable.map((i) => [i.id, i.name + (i.found === false ? " (no encontrado)" : "")]), b.agent);
   agent.onchange = () => (b.agent = agent.value);
   const agentRow = el("div", "f-inline");
   agentRow.append(agent, button("⚙", "Configurar agentes", () => openAgentsEditor(b.agent)));
-  f.append(field("Agente", agentRow));
+  body.append(field("Agente", agentRow));
   const prompt = el("textarea");
   prompt.rows = 6;
   prompt.value = b.prompt;
   prompt.placeholder = "Revisa los cambios sin commitear y sugiere mejoras…";
   prompt.oninput = () => (b.prompt = prompt.value);
-  f.append(field("Prompt", prompt));
+  body.append(field("Prompt", prompt));
   const args = input(b.args, "--model opus");
   args.oninput = () => (b.args = args.value);
-  f.append(field("Argumentos extra", args, "Opcional: modelo, permisos…"));
+  body.append(field("Argumentos extra", args, "Opcional: modelo, permisos…"));
   const ws = select([["", "Workspace actual (el que esté abierto)"], ...ctx.workspaces().map((w) => [w.path, w.label] as [string, string])], b.workspace ?? "");
   ws.onchange = () => (b.workspace = ws.value || null);
-  f.append(field("Workspace", ws));
-  const row = el("div", "f-buttons");
+  body.append(field("Workspace", ws));
+  const row = el("div", "modal-foot");
   row.append(
-    button("Cancelar", "", () => {
-      editing = null;
-      renderBots();
-    }, ""),
-    button("Guardar", "", async () => {
+    el("span", "grow"),
+    button("Cancelar", "", close, ""),
+    button(b.id ? "Guardar" : "Crear bot", "", async () => {
+      if (!b.name.trim()) return ctx.toast("Ponle un nombre al bot");
       try {
         await invoke("bot_save", { bot: b });
-        editing = null;
+        close();
         await loadBots();
       } catch (e) {
         ctx.toast(e);
       }
     }, "primary"),
   );
-  f.append(row);
+  f.append(head, body, row);
   return f;
 }
