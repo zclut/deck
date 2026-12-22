@@ -16,7 +16,7 @@ use crate::model::{AgentKind, Launch, TabKind};
 pub const DEFAULT_CONFIG: &str = r#"# deck: configuration. Read at startup.
 
 # Interface language.
-language = "en"   # "en" English, "es" Español
+language = "auto"   # "auto" the system's, "en" English, "es" Español
 
 # Terminal mode prefix: ctrl+<letter> or ctrl+space.
 prefix = "ctrl+a"
@@ -257,12 +257,13 @@ pub fn parse(text: &str) -> Result<Config> {
         )),
     };
     let language = match raw.language.as_deref() {
-        None => Lang::En,
+        None => Lang::system(),
+        Some(l) if l.trim().eq_ignore_ascii_case("auto") => Lang::system(),
         Some(l) => match Lang::parse(l) {
             Some(l) => l,
             None => bail!(trf!(
-                "language must be \"en\" or \"es\", not {l:?}",
-                "language debe ser \"en\" o \"es\", no {l:?}"
+                "language must be \"en\", \"es\" or \"auto\", not {l:?}",
+                "language debe ser \"en\", \"es\" o \"auto\", no {l:?}"
             )),
         },
     };
@@ -318,13 +319,64 @@ pub fn load(dir: &Path) -> (Config, Option<String>) {
 }
 
 /// Just `language` from `config.toml` in `dir`, read before anything else
-/// so even early messages use it. English if missing or unreadable.
+/// so even early messages use it. The system's language if missing,
+/// `"auto"` or unreadable.
 pub fn language(dir: &Path) -> Lang {
+    match language_setting(dir).as_str() {
+        "auto" => Lang::system(),
+        l => Lang::parse(l).unwrap_or_else(Lang::system),
+    }
+}
+
+/// `language` as written in `config.toml`: "en", "es" or "auto" (also
+/// when missing).
+pub fn language_setting(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("config.toml"))
         .ok()
         .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
-        .and_then(|t| t.get("language")?.as_str().and_then(Lang::parse))
-        .unwrap_or_default()
+        .and_then(|t| t.get("language")?.as_str().map(str::to_string))
+        .and_then(|l| if l.trim().eq_ignore_ascii_case("auto") { Some("auto".into()) } else { Lang::parse(&l).map(|l| crate::i18n::pick(l, "en", "es").into()) })
+        .unwrap_or_else(|| "auto".into())
+}
+
+/// Write `language = "<value>"` ("en", "es" or "auto") into `config.toml`
+/// in `dir`, keeping the rest of the file as it is.
+pub fn set_language(dir: &Path, value: &str) -> Result<()> {
+    if value != "auto" && Lang::parse(value).is_none() {
+        bail!(trf!("unknown language {value:?}", "idioma desconocido {value:?}"));
+    }
+    let path = dir.join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+    let line = format!("language = \"{value}\"");
+    let mut out = Vec::new();
+    let mut done = false;
+    let mut top = true;
+    for l in text.lines() {
+        let t = l.trim_start();
+        if t.starts_with('[') {
+            if top && !done {
+                out.push(line.clone());
+                out.push(String::new());
+                done = true;
+            }
+            top = false;
+        }
+        if top && !done && t.starts_with("language") && t["language".len()..].trim_start().starts_with('=') {
+            out.push(line.clone());
+            done = true;
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    if !done {
+        out.push(line);
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    parse(&text).context(tr("the resulting config is not valid", "el config resultante no es válido"))?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&path, text)?;
+    Ok(())
 }
 
 /// Templates for "new tab": shell, detected agents, then config templates
@@ -414,8 +466,8 @@ mod tests {
         assert_eq!(parse("esc = \"exit\"").unwrap().esc, EscMode::Exit);
         assert_eq!(parse("esc = \"salir\"").unwrap().esc, EscMode::Exit);
         assert!(parse("esc = \"nunca\"").is_err());
-        assert_eq!(c.language, Lang::En);
-        assert_eq!(parse("prefix = \"ctrl+a\"").unwrap().language, Lang::En, "missing language is English");
+        assert_eq!(c.language, Lang::system(), "the default is the system's");
+        assert_eq!(parse("prefix = \"ctrl+a\"").unwrap().language, Lang::system(), "missing language is the system's");
         assert_eq!(parse("language = \"es\"").unwrap().language, Lang::Es);
         assert!(parse("language = \"fr\"").is_err());
         assert!(c.templates.is_empty() && c.commands.is_empty());
@@ -544,4 +596,22 @@ mod tests {
         let c = parse("[[commit_model]]\nname = \"local\"\nrun = \"ollama run x\"\n").unwrap();
         assert_eq!(commit_models(&c, |_| true), [CommitModel { name: "local".into(), run: "ollama run x".into() }]);
     }
+
+    #[test]
+    fn set_language_keeps_the_rest() {
+        let d = TempDir::new();
+        std::fs::write(d.0.join("config.toml"), "# mine\nmouse = false\nlanguage = \"en\"   # x\n\n[[command]]\nname = \"a\"\nrun = \"ls\"\n").unwrap();
+        set_language(&d.0, "es").unwrap();
+        let t = std::fs::read_to_string(d.0.join("config.toml")).unwrap();
+        assert_eq!(t, "# mine\nmouse = false\nlanguage = \"es\"\n\n[[command]]\nname = \"a\"\nrun = \"ls\"\n");
+        assert_eq!(language_setting(&d.0), "es");
+        // No language line: it goes before the first table.
+        std::fs::write(d.0.join("config.toml"), "mouse = false\n[[command]]\nname = \"a\"\nrun = \"ls\"\n").unwrap();
+        set_language(&d.0, "auto").unwrap();
+        let t = std::fs::read_to_string(d.0.join("config.toml")).unwrap();
+        assert_eq!(t, "mouse = false\nlanguage = \"auto\"\n\n[[command]]\nname = \"a\"\nrun = \"ls\"\n");
+        assert!(parse(&t).is_ok());
+        assert!(set_language(&d.0, "fr").is_err());
+    }
+
 }

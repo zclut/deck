@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { button, el, field, input } from "./ext";
 import { integrations, loadIntegrations } from "./integrations";
+import { t } from "./i18n";
 
 export interface FolderChoice {
   label: string;
@@ -33,7 +34,7 @@ const slug = (s: string) =>
 
 export async function openNewWorkspace(repo?: string) {
   const folders = host.folders();
-  if (!folders.length) return host.toast("Añade primero un proyecto");
+  if (!folders.length) return host.toast(t("Add a project first", "Añade primero un proyecto"));
   await loadIntegrations().catch(() => {});
 
   const wrap = el("div", "overlay bot-wrap");
@@ -50,7 +51,7 @@ export async function openNewWorkspace(repo?: string) {
 
   const from = el("select");
   const fromHint = el("span", "f-hint", "");
-  const name = input("", "feat/nueva-pantalla");
+  const name = input("", t("feat/new-screen", "feat/nueva-pantalla"));
   name.classList.add("mono");
   let touched = false;
   name.oninput = () => {
@@ -59,18 +60,18 @@ export async function openNewWorkspace(repo?: string) {
   };
 
   const agent = el("select");
-  agent.append(Object.assign(el("option", "", "Solo una shell"), { value: "" }));
+  agent.append(Object.assign(el("option", "", t("Just a shell", "Solo una shell")), { value: "" }));
   for (const i of integrations.filter((i) => i.command.trim() && i.found !== false)) agent.append(Object.assign(el("option", "", i.name), { value: i.id }));
   agent.value = localStorage.getItem("newws.agent") ?? "";
   if (agent.selectedIndex < 0) agent.value = "";
 
   const pathNote = el("div", "nw-path");
-  const create = button("Crear", "Crear (⌘⏎)", () => go(), "primary") as HTMLButtonElement;
+  const create = button(t("Create", "Crear"), t("Create (⌘⏎)", "Crear (⌘⏎)"), () => go(), "primary") as HTMLButtonElement;
   create.append(el("kbd", "", "⌘⏎"));
 
   let branches: Branch[] = [];
   const loadBranches = async () => {
-    from.replaceChildren(Object.assign(el("option", "", "Cargando ramas…"), { value: "" }));
+    from.replaceChildren(Object.assign(el("option", "", t("Loading branches…", "Cargando ramas…")), { value: "" }));
     try {
       branches = await invoke<Branch[]>("scm_branches", { path: proj.value });
     } catch (e) {
@@ -84,11 +85,11 @@ export async function openNewWorkspace(repo?: string) {
       if (!list.length) return;
       const g = el("optgroup");
       g.label = label;
-      for (const b of list) g.append(Object.assign(el("option", "", b.name + (b.current ? "  (actual)" : "")), { value: b.name }));
+      for (const b of list) g.append(Object.assign(el("option", "", b.name + (b.current ? t("  (current)", "  (actual)") : "")), { value: b.name }));
       from.append(g);
     };
-    group("Locales", local);
-    group("Remotas", remote);
+    group(t("Local", "Locales"), local);
+    group(t("Remote", "Remotas"), remote);
     // Start from the remote's default branch when there is one, like Orca.
     const pick = ["origin/main", "origin/master", "origin/dev", "origin/develop"].find((n) => remote.some((b) => b.name === n));
     from.value = local.find((b) => b.current)?.name ?? pick ?? branches[0]?.name ?? "";
@@ -102,23 +103,23 @@ export async function openNewWorkspace(repo?: string) {
   function sync() {
     const b = branches.find((x) => x.name === from.value);
     fromHint.textContent = b ? `${b.date} · ${b.subject}` : "";
-    const t = target();
-    const exists = branches.some((x) => !x.remote && x.name === t);
+    const tgt = target();
+    const exists = branches.some((x) => !x.remote && x.name === tgt);
     const repoName = proj.value.split("/").pop() ?? "repo";
     pathNote.replaceChildren();
-    if (!t) {
-      pathNote.append("Pon el nombre de la rama nueva.");
+    if (!tgt) {
+      pathNote.append(t("Enter the new branch name.", "Pon el nombre de la rama nueva."));
       create.disabled = true;
       return;
     }
     create.disabled = false;
     pathNote.append(
-      exists ? "Usará la rama existente " : "Rama nueva ",
-      el("code", "", t),
-      exists ? "" : " desde ",
+      exists ? t("Will use the existing branch ", "Usará la rama existente ") : t("New branch ", "Rama nueva "),
+      el("code", "", tgt),
+      exists ? "" : t(" from ", " desde "),
       exists ? "" : el("code", "", from.value || "HEAD"),
-      " en ",
-      el("code", "", `../${repoName}-wt/${t.replace(/[/\s]/g, "-")}`),
+      t(" in ", " en "),
+      el("code", "", `../${repoName}-wt/${tgt.replace(/[/\s]/g, "-")}`),
     );
   }
 
@@ -126,7 +127,7 @@ export async function openNewWorkspace(repo?: string) {
     const branch = target();
     if (!branch || create.disabled) return name.focus();
     create.disabled = true;
-    create.firstChild!.textContent = "Creando…";
+    create.firstChild!.textContent = t("Creating…", "Creando…");
     try {
       const ws = await invoke<string>("workspace_create", { repo: proj.value, branch, base: from.value });
       localStorage.setItem("newws.agent", agent.value);
@@ -137,7 +138,7 @@ export async function openNewWorkspace(repo?: string) {
     } catch (e) {
       host.toast(e);
       create.disabled = false;
-      create.firstChild!.textContent = "Crear";
+      create.firstChild!.textContent = t("Create", "Crear");
     }
   };
 
@@ -163,20 +164,20 @@ export async function openNewWorkspace(repo?: string) {
   });
 
   const head = el("div", "modal-head");
-  head.append(el("span", "grow", "Nuevo workspace"), button("✕", "Cerrar (Esc)", close));
+  head.append(el("span", "grow", t("New workspace", "Nuevo workspace")), button("✕", t("Close (Esc)", "Cerrar (Esc)"), close));
   const body = el("div", "auto-form bot-body");
   const top = el("div", "bot-grid tk-grid2");
-  top.append(field("Proyecto", proj), field("Crear desde", from));
+  top.append(field(t("Project", "Proyecto"), proj), field(t("Create from", "Crear desde"), from));
   const fromRow = top.lastElementChild as HTMLElement;
   fromRow.append(fromHint);
   body.append(
     top,
-    field("Nombre de la rama", name, "Una rama que ya exista se usa tal cual; si no, se crea desde la elegida."),
-    field("Agente (opcional)", agent),
+    field(t("Branch name", "Nombre de la rama"), name, t("An existing branch is used as is; otherwise it is created from the selected one.", "Una rama que ya exista se usa tal cual; si no, se crea desde la elegida.")),
+    field(t("Agent (optional)", "Agente (opcional)"), agent),
     pathNote,
   );
   const foot = el("div", "modal-foot");
-  foot.append(el("span", "grow"), button("Cancelar", "", close, ""), create);
+  foot.append(el("span", "grow"), button(t("Cancel", "Cancelar"), "", close, ""), create);
   const f = el("div", "bot-form");
   f.append(head, body, foot);
   box.append(f);

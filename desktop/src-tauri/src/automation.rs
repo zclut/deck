@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use deck::i18n::tr;
 use deck::model::{Launch, TabKind};
+use deck::trf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -89,9 +91,9 @@ fn yes() -> bool {
 
 fn read<T: for<'de> Deserialize<'de>>(dir: &Path, name: &str) -> Result<Vec<T>, String> {
     match std::fs::read_to_string(dir.join(name)) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{name} inválido: {e}")),
+        Ok(text) => serde_json::from_str(&text).map_err(|e| trf!("invalid {name}: {e}", "{name} inválido: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(format!("no pude leer {name}: {e}")),
+        Err(e) => Err(trf!("couldn't read {name}: {e}", "no pude leer {name}: {e}")),
     }
 }
 
@@ -197,12 +199,12 @@ fn run_schedule(app: &AppHandle, s: &Schedule, manual: bool) -> Run {
     let result = (|| -> Res<String> {
         match &s.action {
             Action::Bot { bot } => {
-                let bot = load_bots(&b.config_dir)?.into_iter().find(|x| &x.id == bot).ok_or("el bot ya no existe")?;
-                let ws = s.workspace.clone().or(bot.workspace.clone()).ok_or("la tarea no tiene workspace")?;
+                let bot = load_bots(&b.config_dir)?.into_iter().find(|x| &x.id == bot).ok_or(tr("the bot no longer exists", "el bot ya no existe"))?;
+                let ws = s.workspace.clone().or(bot.workspace.clone()).ok_or(tr("the task has no workspace", "la tarea no tiene workspace"))?;
                 run_bot(app, &bot, &ws, &s.name, naming(), SIZE)
             }
             Action::Command { command } => {
-                let ws = s.workspace.clone().ok_or("la tarea no tiene workspace")?;
+                let ws = s.workspace.clone().ok_or(tr("the task has no workspace", "la tarea no tiene workspace"))?;
                 let launch = Launch::ShellCommand { line: command.clone(), env: vec![] };
                 let st = Start { kind: TabKind::Command, launch: launch.clone(), keep: launch, typed: None, type_delay_ms: 0 };
                 integ::open(&b, &ws, &s.name, naming(), &st, Some(SIZE))
@@ -273,10 +275,10 @@ pub fn bot_save(b: State<Backend>, bot: Bot) -> Res<Bot> {
     let mut bot = bot;
     bot.name = bot.name.trim().to_string();
     if bot.name.is_empty() {
-        return Err("el bot necesita un nombre".into());
+        return Err(tr("the bot needs a name", "el bot necesita un nombre").into());
     }
     if bot.agent.is_empty() {
-        return Err("elige un agente".into());
+        return Err(tr("choose an agent", "elige un agente").into());
     }
     integ::split_args(&bot.args)?;
     let mut list = load_bots(&b.config_dir)?;
@@ -302,8 +304,8 @@ pub fn bot_delete(b: State<Backend>, id: String) -> Res<()> {
 /// Run a bot: a new tab in its workspace (or `ws`, the one in view).
 #[tauri::command]
 pub fn bot_run(app: AppHandle, b: State<Backend>, id: String, ws: Option<PathBuf>, rows: u16, cols: u16) -> Res<Value> {
-    let bot = load_bots(&b.config_dir)?.into_iter().find(|x| x.id == id).ok_or("el bot ya no existe")?;
-    let ws = bot.workspace.clone().or(ws).ok_or("no hay workspace")?;
+    let bot = load_bots(&b.config_dir)?.into_iter().find(|x| x.id == id).ok_or(tr("the bot no longer exists", "el bot ya no existe"))?;
+    let ws = bot.workspace.clone().or(ws).ok_or(tr("no workspace", "no hay workspace"))?;
     let tab = run_bot(&app, &bot, &ws, &bot.name, Naming::Fresh, (rows.max(5), cols.max(20)))?;
     Ok(json!({ "tab": tab, "ws": ws }))
 }
@@ -320,13 +322,13 @@ pub fn schedule_save(b: State<Backend>, a: State<Automation>, schedule: Schedule
     let mut s = schedule;
     s.name = s.name.trim().to_string();
     if s.name.is_empty() {
-        return Err("la tarea necesita un nombre".into());
+        return Err(tr("the task needs a name", "la tarea necesita un nombre").into());
     }
     s.when.validate()?;
     match &s.action {
-        Action::Bot { bot } if bot.is_empty() => return Err("elige un bot".into()),
-        Action::Command { command } if command.trim().is_empty() => return Err("escribe un comando".into()),
-        Action::Command { .. } if s.workspace.is_none() => return Err("elige un workspace".into()),
+        Action::Bot { bot } if bot.is_empty() => return Err(tr("choose a bot", "elige un bot").into()),
+        Action::Command { command } if command.trim().is_empty() => return Err(tr("type a command", "escribe un comando").into()),
+        Action::Command { .. } if s.workspace.is_none() => return Err(tr("choose a workspace", "elige un workspace").into()),
         _ => {}
     }
     let _g = a.lock.lock().unwrap();
@@ -361,7 +363,7 @@ pub fn schedule_delete(b: State<Backend>, a: State<Automation>, id: String) -> R
 pub fn schedule_toggle(b: State<Backend>, a: State<Automation>, id: String, enabled: bool) -> Res<()> {
     let _g = a.lock.lock().unwrap();
     let mut list = load_schedules(&b.config_dir)?;
-    let s = list.iter_mut().find(|x| x.id == id).ok_or("la tarea ya no existe")?;
+    let s = list.iter_mut().find(|x| x.id == id).ok_or(tr("the task no longer exists", "la tarea ya no existe"))?;
     s.enabled = enabled;
     s.next_run = if enabled { s.when.next_after(now()) } else { None };
     save_schedules(&b.config_dir, &list)
@@ -372,7 +374,7 @@ pub fn schedule_toggle(b: State<Backend>, a: State<Automation>, id: String, enab
 pub fn schedule_run(app: AppHandle, b: State<Backend>, a: State<Automation>, id: String) -> Res<Run> {
     let _g = a.lock.lock().unwrap();
     let mut list = load_schedules(&b.config_dir)?;
-    let i = list.iter().position(|x| x.id == id).ok_or("la tarea ya no existe")?;
+    let i = list.iter().position(|x| x.id == id).ok_or(tr("the task no longer exists", "la tarea ya no existe"))?;
     let run = run_schedule(&app, &list[i], true);
     record(&mut list[i], run.clone(), false);
     save_schedules(&b.config_dir, &list)?;

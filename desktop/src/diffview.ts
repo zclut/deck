@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { buildModel, fold, type DiffModel, type Range, type Shown } from "./diff";
 import { iconBtn, svg } from "./icons";
+import { t } from "./i18n";
 
 export interface DiffHost {
   ws(): string | null;
@@ -40,7 +41,12 @@ let box: HTMLElement;
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-const SUFFIX: Record<string, string> = { staged: "Índice", unstaged: "Árbol de trabajo", untracked: "Sin seguimiento", conflicts: "Conflicto" };
+const SUFFIX: Record<string, string> = {
+  staged: t("Index", "Índice"),
+  unstaged: t("Working Tree", "Árbol de trabajo"),
+  untracked: t("Untracked", "Sin seguimiento"),
+  conflicts: t("Conflict", "Conflicto"),
+};
 
 export function initDiff(h: DiffHost) {
   host = h;
@@ -203,7 +209,7 @@ function textHtml(text: string, ranges: Range[] | undefined) {
 }
 
 function foldHtml(f: [number, number]) {
-  return `<div class="dl fold" data-fold="${f[0]}">${svg("fold")}<span>${f[1] - f[0]} líneas ocultas</span><span class="muted">— clic para mostrar</span></div>`;
+  return `<div class="dl fold" data-fold="${f[0]}">${svg("fold")}<span>${t(`${f[1] - f[0]} hidden lines`, `${f[1] - f[0]} líneas ocultas`)}</span><span class="muted">${t("— click to show", "— clic para mostrar")}</span></div>`;
 }
 
 function render(first: boolean) {
@@ -224,7 +230,7 @@ function render(first: boolean) {
   title.className = "dv-title";
   title.append(host.fileIcon(base(p.path)));
   const names = document.createElement("span");
-  names.textContent = left.exists && right.exists ? `${left.title} ↔ ${right.title}` : right.exists ? right.title : `${left.title} (eliminado)`;
+  names.textContent = left.exists && right.exists ? `${left.title} ↔ ${right.title}` : right.exists ? right.title : `${left.title} ${t("(deleted)", "(eliminado)")}`;
   const dir = document.createElement("span");
   dir.className = "dv-dir";
   dir.textContent = p.path.includes("/") ? p.path.slice(0, p.path.lastIndexOf("/")) : "";
@@ -234,10 +240,10 @@ function render(first: boolean) {
   title.append(names, dir, stats);
   const acts = document.createElement("div");
   acts.className = "dv-acts";
-  acts.append(iconBtn("up", "Cambio anterior (⇧F7)", () => jump(-1)), iconBtn("arrowDown", "Cambio siguiente (F7)", () => jump(1)));
+  acts.append(iconBtn("up", t("Previous Change (⇧F7)", "Cambio anterior (⇧F7)"), () => jump(-1)), iconBtn("arrowDown", t("Next Change (F7)", "Cambio siguiente (F7)"), () => jump(1)));
   if (left.exists && right.exists)
     acts.append(
-      iconBtn(inlineMode ? "split" : "inline", inlineMode ? "Vista en paralelo" : "Vista en línea", () => {
+      iconBtn(inlineMode ? "split" : "inline", inlineMode ? t("Side by Side View", "Vista en paralelo") : t("Inline View", "Vista en línea"), () => {
         inlineMode = !inlineMode;
         localStorage.setItem("diff.inline", inlineMode ? "1" : "0");
         render(true);
@@ -246,9 +252,9 @@ function render(first: boolean) {
   acts.append(toggleBtn());
   if (p.section.startsWith("commit:")) {
     /* a past commit: nothing to stage */
-  } else if (p.section === "staged") acts.append(iconBtn("remove", "Dejar de almacenar provisionalmente los cambios", () => host.stage(p.path, false)));
-  else acts.append(iconBtn("add", "Almacenar cambios provisionalmente", () => host.stage(p.path, true)));
-  if (right.exists) acts.append(iconBtn("open", "Abrir archivo", () => host.openPath(p.path)));
+  } else if (p.section === "staged") acts.append(iconBtn("remove", t("Unstage Changes", "Dejar de almacenar provisionalmente los cambios"), () => host.stage(p.path, false)));
+  else acts.append(iconBtn("add", t("Stage Changes", "Almacenar cambios provisionalmente"), () => host.stage(p.path, true)));
+  if (right.exists) acts.append(iconBtn("open", t("Open File", "Abrir archivo"), () => host.openPath(p.path)));
   head.append(title, acts);
   box.append(head);
 
@@ -256,13 +262,13 @@ function render(first: boolean) {
   body.className = "dv-body";
   box.append(body);
 
-  const note = left.binary || right.binary ? "Archivo binario: no se muestra el diff." : left.big || right.big ? "Archivo demasiado grande para mostrar el diff." : "";
+  const note = left.binary || right.binary ? t("Binary file: diff not shown.", "Archivo binario: no se muestra el diff.") : left.big || right.big ? t("File too large to show the diff.", "Archivo demasiado grande para mostrar el diff.") : "";
   if (note) {
     body.append(Object.assign(document.createElement("div"), { className: "dv-note", textContent: note }));
     return;
   }
   if (!m.added && !m.removed) {
-    body.append(Object.assign(document.createElement("div"), { className: "dv-note", textContent: "Los archivos son idénticos." }));
+    body.append(Object.assign(document.createElement("div"), { className: "dv-note", textContent: t("The files are identical.", "Los archivos son idénticos.") }));
   }
 
   // One side only (new or deleted file): a single editor, like VS Code.
@@ -327,7 +333,7 @@ function render(first: boolean) {
 }
 
 function toggleBtn() {
-  const b = iconBtn("fold", hideUnchanged ? "Mostrar regiones sin cambios" : "Ocultar regiones sin cambios", () => {
+  const b = iconBtn("fold", hideUnchanged ? t("Show Unchanged Regions", "Mostrar regiones sin cambios") : t("Hide Unchanged Regions", "Ocultar regiones sin cambios"), () => {
     hideUnchanged = !hideUnchanged;
     localStorage.setItem("diff.hide", hideUnchanged ? "1" : "0");
     render(true);

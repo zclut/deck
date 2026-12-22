@@ -2,6 +2,7 @@
 // branch and agents on the left, plan usage (Claude, Codex) on the right.
 
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "./i18n";
 
 interface Usage { provider: "claude" | "codex"; error: string | null; windows: { label: string; used: number; resetsAt: number | null }[] }
 
@@ -29,12 +30,12 @@ export function renderStatus(s: StatusInfo, onBranch: () => void) {
     const b = h("button", "sb-item");
     const ab = [s.ahead ? `↑${s.ahead}` : "", s.behind ? `↓${s.behind}` : ""].join(" ").trim();
     b.append(h("span", "br", "⎇"), h("span", "", s.branch), ...(ab ? [h("span", "muted", ab)] : []));
-    b.title = "Rama del workspace activo (control de código fuente)";
+    b.title = t("Active workspace’s branch (source control)", "Rama del workspace activo (control de código fuente)");
     b.onclick = onBranch;
     box.append(b);
   }
   const ag = h("span", "sb-item");
-  ag.title = "Agentes trabajando / esperando respuesta";
+  ag.title = t("Agents working / waiting for a reply", "Agentes trabajando / esperando respuesta");
   ag.append(h("span", "dot working"), h("span", "", String(s.working)), h("span", "dot waiting"), h("span", "", String(s.waiting)));
   box.append(ag);
 }
@@ -64,7 +65,7 @@ export async function loadUsage() {
       const used = passed ? 0 : Math.round(w.used);
       p.append(h("span", "", w.label), h("span", pct(used), `${used}%`), h("span", "muted", until(w.resetsAt)));
     }
-    p.title = u.provider === "claude" ? "Uso del plan de Claude" : "Uso del plan de Codex";
+    p.title = u.provider === "claude" ? t("Claude plan usage", "Uso del plan de Claude") : t("Codex plan usage", "Uso del plan de Codex");
     box.append(p);
   }
 }

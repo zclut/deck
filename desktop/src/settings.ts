@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   actionsFor, allActions, comboOf, formatCombo, getOverrides, isBindable, isDefault, keysFor, setOverrides,
 } from "./keymap";
+import { setLanguage, t } from "./i18n";
 
 // ── store (desktop.json) ────────────────────────────────────────────────
 
@@ -72,10 +73,10 @@ export function renderSettings(host: HTMLElement, section?: string) {
   const page = h("div", "settings");
   const head = h("div", "settings-head");
   const search = h("input") as HTMLInputElement;
-  search.placeholder = "Buscar ajustes";
+  search.placeholder = t("Search settings", "Buscar ajustes");
   search.spellcheck = false;
   search.value = filter;
-  head.append(h("h1", "", "Ajustes"), search);
+  head.append(h("h1", "", t("Settings", "Ajustes")), search);
   const body = h("div", "settings-body");
   const nav = h("nav", "settings-nav");
   const content = h("div", "settings-content");
@@ -126,7 +127,7 @@ function setKeys(id: string, keys: string[] | null) {
 function recordCombo(into: HTMLElement): Promise<string | null> {
   return new Promise((resolve) => {
     into.classList.add("recording");
-    into.textContent = "Pulsa la combinación… (⎋ cancela)";
+    into.textContent = t("Press the combination… (⎋ cancels)", "Pulsa la combinación… (⎋ cancela)");
     const done = (v: string | null) => {
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("mousedown", click, true);
@@ -139,7 +140,7 @@ function recordCombo(into: HTMLElement): Promise<string | null> {
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return done(null);
       const c = comboOf(e);
       if (c && isBindable(c)) done(c);
-      else if (c) into.textContent = "Usa ⌘, ⌃ o ⌥ (o una tecla F)…";
+      else if (c) into.textContent = t("Use ⌘, ⌃ or ⌥ (or an F key)…", "Usa ⌘, ⌃ o ⌥ (o una tecla F)…");
     };
     const click = (e: MouseEvent) => {
       if (!into.contains(e.target as Node)) done(null);
@@ -150,7 +151,7 @@ function recordCombo(into: HTMLElement): Promise<string | null> {
 }
 
 function renderShortcuts(host: HTMLElement, filter: string) {
-  host.append(h("p", "muted", "Haz clic en un atajo para grabar otro. Los cambios se guardan en desktop.json."));
+  host.append(h("p", "muted", t("Click a shortcut to record another. Changes are saved in desktop.json.", "Haz clic en un atajo para grabar otro. Los cambios se guardan en desktop.json.")));
   const table = h("div", "keys");
   const groups = new Map<string, ReturnType<typeof allActions>>();
   for (const a of allActions()) {
@@ -175,11 +176,11 @@ function renderShortcuts(host: HTMLElement, filter: string) {
         const others = actionsFor(k).filter((x) => x.id !== a.id);
         const chip = h("span", "kbd" + (others.length ? " conflict" : ""), formatCombo(k));
         if (others.length) {
-          chip.title = `También lo usa: ${others.map((x) => x.label).join(", ")}`;
+          chip.title = t(`Also used by: ${others.map((x) => x.label).join(", ")}`, `También lo usa: ${others.map((x) => x.label).join(", ")}`);
           others.forEach((x) => conflicts.add(x.label));
         }
         const x = h("span", "kbd-x", "✕");
-        x.title = "Quitar este atajo";
+        x.title = t("Remove this shortcut", "Quitar este atajo");
         x.onclick = (e) => {
           e.stopPropagation();
           setKeys(a.id, keys.filter((y) => y !== k)).then(redraw);
@@ -189,7 +190,7 @@ function renderShortcuts(host: HTMLElement, filter: string) {
       }
       if (!keys.length) cell.append(h("span", "muted", "—"));
       const rec = h("button", "keys-rec", "+");
-      rec.title = "Grabar un atajo nuevo";
+      rec.title = t("Record a new shortcut", "Grabar un atajo nuevo");
       const record = async (replace: boolean) => {
         const c = await recordCombo(rec);
         rec.textContent = "+";
@@ -203,17 +204,17 @@ function renderShortcuts(host: HTMLElement, filter: string) {
         record(false);
       };
       cell.onclick = () => record(true);
-      cell.title = "Clic para grabar un atajo (sustituye los actuales)";
+      cell.title = t("Click to record a shortcut (replaces the current ones)", "Clic para grabar un atajo (sustituye los actuales)");
       cell.append(rec);
       const tail = h("div", "keys-tail");
       if (conflicts.size) {
-        const warn = h("span", "keys-warn", `Conflicto con ${[...conflicts].join(", ")}`);
+        const warn = h("span", "keys-warn", t(`Conflicts with ${[...conflicts].join(", ")}`, `Conflicto con ${[...conflicts].join(", ")}`));
         warn.title = warn.textContent ?? "";
         tail.append(warn);
       }
       if (!isDefault(a.id)) {
-        const reset = h("button", "", "Restablecer");
-        reset.title = `Por defecto: ${a.keys.map(formatCombo).join(", ") || "ninguno"}`;
+        const reset = h("button", "", t("Reset", "Restablecer"));
+        reset.title = t(`Default: ${a.keys.map(formatCombo).join(", ") || "none"}`, `Por defecto: ${a.keys.map(formatCombo).join(", ") || "ninguno"}`);
         reset.onclick = () => setKeys(a.id, null).then(redraw);
         tail.append(reset);
       }
@@ -221,10 +222,10 @@ function renderShortcuts(host: HTMLElement, filter: string) {
       table.append(row);
     }
   }
-  if (!groups.size) table.append(h("p", "muted", "Ningún atajo coincide."));
+  if (!groups.size) table.append(h("p", "muted", t("No shortcut matches.", "Ningún atajo coincide.")));
   host.append(table);
   if (Object.keys(getOverrides()).length) {
-    const all = h("button", "", "Restablecer todos los atajos");
+    const all = h("button", "", t("Reset all shortcuts", "Restablecer todos los atajos"));
     all.onclick = () => {
       setOverrides({});
       saveKeys().then(redraw);
@@ -233,4 +234,51 @@ function renderShortcuts(host: HTMLElement, filter: string) {
   }
 }
 
-registerSettingsSection({ id: "shortcuts", title: "Atajos de teclado", render: renderShortcuts });
+registerSettingsSection({ id: "shortcuts", title: t("Keyboard shortcuts", "Atajos de teclado"), render: renderShortcuts });
+
+// ── language ──
+
+function renderLanguage(host: HTMLElement) {
+  host.replaceChildren();
+  host.append(
+    h(
+      "p",
+      "muted",
+      t(
+        "Also the language of deck in the terminal (the next time you open it). Saved as language in config.toml.",
+        "También el idioma de deck en la terminal (la próxima vez que lo abras). Se guarda como language en config.toml.",
+      ),
+    ),
+  );
+  const box = h("div", "lang-opts");
+  host.append(box);
+  const sysName = navigator.language.toLowerCase().startsWith("es") ? "Español" : "English";
+  const opts: ["auto" | "en" | "es", string, string][] = [
+    ["auto", t("Automatic", "Automático"), t(`Follows the system (now ${sysName})`, `Sigue al sistema (ahora ${sysName})`)],
+    ["es", "Español", ""],
+    ["en", "English", ""],
+  ];
+  const draw = (setting: string) => {
+    box.replaceChildren();
+    for (const [id, name, hint] of opts) {
+      const b = h("button", "lang-opt" + (id === setting ? " on" : "")) as HTMLButtonElement;
+      b.type = "button";
+      b.append(h("span", "dot"), h("span", "nm", name));
+      if (hint) b.append(h("span", "hint", hint));
+      b.onclick = async () => {
+        try {
+          draw(id);
+          await setLanguage(id);
+        } catch (e) {
+          draw(setting);
+          alert(String(e));
+        }
+      };
+      box.append(b);
+    }
+  };
+  draw("");
+  invoke<{ setting: string }>("language_get").then((r) => draw(r.setting), () => draw("auto"));
+}
+
+registerSettingsSection({ id: "language", title: t("Language", "Idioma"), render: renderLanguage });

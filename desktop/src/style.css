@@ -367,3 +367,13 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .pv-markdown.pv-code .pv-body { padding: 0; }
 .pv-src { display: block; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 20px 28px; border: 0; border-radius: 0; resize: none; outline: none;
   background: var(--bg); color: var(--text); font: 13px/1.6 var(--mono); tab-size: 2; white-space: pre-wrap; }
+
+/* settings: language */
+.lang-opts { display: flex; flex-direction: column; gap: 6px; max-width: 420px; }
+.lang-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-1); text-align: left; }
+.lang-opt:hover { border-color: var(--text-3); }
+.lang-opt .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--text-3); flex: none; box-sizing: border-box; }
+.lang-opt.on { border-color: var(--accent); }
+.lang-opt.on .dot { border: 4px solid var(--accent); }
+.lang-opt .nm { color: var(--text); }
+.lang-opt .hint { color: var(--text-3); font-size: 12px; margin-left: auto; }

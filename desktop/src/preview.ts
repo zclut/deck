@@ -5,6 +5,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { marked } from "marked";
 import { el } from "./ext";
+import { t } from "./i18n";
 
 export type PreviewKind = "image" | "video" | "audio" | "pdf" | "markdown";
 
@@ -64,10 +65,10 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
     img.src = src(abs);
     img.alt = baseOf(abs);
     img.onload = () => info(`${img.naturalWidth} × ${img.naturalHeight}`);
-    img.onerror = () => body.replaceChildren(el("div", "pv-err", "No se pudo mostrar la imagen."));
+    img.onerror = () => body.replaceChildren(el("div", "pv-err", t("Could not display the image.", "No se pudo mostrar la imagen.")));
     // Click: actual size ↔ fit.
     img.onclick = () => page.classList.toggle("pv-actual");
-    img.title = "Clic: tamaño real / ajustar";
+    img.title = t("Click: actual size / fit", "Clic: tamaño real / ajustar");
     body.append(img);
   } else if (kind === "video") {
     const v = el("video");
@@ -78,7 +79,7 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
     v.muted = true; // autoplay needs it; the controls unmute
     v.playsInline = true;
     v.onloadedmetadata = () => info(`${v.videoWidth} × ${v.videoHeight} · ${Math.round(v.duration)} s`);
-    v.onerror = () => body.replaceChildren(el("div", "pv-err", "Este formato de vídeo no se puede reproducir aquí (prueba mp4, mov o webm)."));
+    v.onerror = () => body.replaceChildren(el("div", "pv-err", t("This video format can't be played here (try mp4, mov or webm).", "Este formato de vídeo no se puede reproducir aquí (prueba mp4, mov o webm).")));
     body.append(v);
   } else if (kind === "audio") {
     const a = el("audio");
@@ -92,15 +93,15 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
   } else if (kind === "markdown") {
     const st = mdState(abs);
     const seg = el("div", "segc pv-seg");
-    const viewB = el("button", "", "Vista");
-    const codeB = el("button", "", "Código");
+    const viewB = el("button", "", t("Preview", "Vista"));
+    const codeB = el("button", "", t("Code", "Código"));
     viewB.type = codeB.type = "button";
     seg.append(viewB, codeB);
-    const dirty = el("span", "pv-dirty", "● sin guardar");
-    const saveB = el("button", "", "Guardar");
-    saveB.title = "Guardar (⌘S)";
+    const dirty = el("span", "pv-dirty", t("● unsaved", "● sin guardar"));
+    const saveB = el("button", "", t("Save", "Guardar"));
+    saveB.title = t("Save (⌘S)", "Guardar (⌘S)");
     const reloadBtn = el("button", "", "↻");
-    reloadBtn.title = "Volver a leer el fichero (descarta lo no guardado)";
+    reloadBtn.title = t("Reload the file (discards unsaved changes)", "Volver a leer el fichero (descarta lo no guardado)");
     bar.append(dirty, saveB, reloadBtn, seg);
 
     const sync = () => {

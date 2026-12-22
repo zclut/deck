@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use deck::git::shell_quote;
+use deck::i18n::tr;
 use deck::model::{Activity, AgentKind, Launch, Tab, TabKind, TabStatus};
 use deck::protocol::Request;
+use deck::trf;
 use deck::{hooks, state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,7 +95,7 @@ pub fn presets() -> Vec<Integration> {
         preset("copilot", "GitHub Copilot CLI", "copilot", "◎", "#8b949e", PromptMode::Flag, "-i"),
         preset("gemini", "Gemini", "gemini", "✦", "#4f8ff7", PromptMode::Flag, "-i"),
         Integration {
-            note: "Sin CLI conocida: escribe aquí el comando que abre Antigravity en tu equipo.".into(),
+            note: tr("No known CLI: type here the command that opens Antigravity on your computer.", "Sin CLI conocida: escribe aquí el comando que abre Antigravity en tu equipo.").into(),
             ..preset("antigravity", "Google Antigravity", "", "◭", "#34a853", PromptMode::Type, "")
         },
     ]
@@ -102,9 +104,9 @@ pub fn presets() -> Vec<Integration> {
 /// `agents.json` in `dir`; the presets if it does not exist yet.
 pub fn load(dir: &Path) -> Result<Vec<Integration>, String> {
     match std::fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{FILE} inválido: {e}")),
+        Ok(text) => serde_json::from_str(&text).map_err(|e| trf!("invalid {FILE}: {e}", "{FILE} inválido: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(presets()),
-        Err(e) => Err(format!("no pude leer {FILE}: {e}")),
+        Err(e) => Err(trf!("couldn't read {FILE}: {e}", "no pude leer {FILE}: {e}")),
     }
 }
 
@@ -149,7 +151,7 @@ pub fn split_args(s: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('\'') => break,
                         Some(c) => cur.push(c),
-                        None => return Err("comilla simple sin cerrar".into()),
+                        None => return Err(tr("unclosed single quote", "comilla simple sin cerrar").into()),
                     }
                 }
             }
@@ -164,10 +166,10 @@ pub fn split_args(s: &str) -> Result<Vec<String>, String> {
                                 cur.push('\\');
                                 cur.push(c);
                             }
-                            None => return Err("comilla doble sin cerrar".into()),
+                            None => return Err(tr("unclosed double quote", "comilla doble sin cerrar").into()),
                         },
                         Some(c) => cur.push(c),
-                        None => return Err("comilla doble sin cerrar".into()),
+                        None => return Err(tr("unclosed double quote", "comilla doble sin cerrar").into()),
                     }
                 }
             }
@@ -253,7 +255,7 @@ pub fn start(
 ) -> Result<Start, String> {
     let command = i.command.trim();
     if command.is_empty() {
-        return Err(format!("«{}» no tiene comando: configúralo en Agentes", i.name));
+        return Err(trf!("“{}” has no command: set it in Agents", "«{}» no tiene comando: configúralo en Agentes", i.name));
     }
     let mut args = split_args(&i.args)?;
     args.extend(split_args(extra)?);
@@ -313,7 +315,7 @@ pub fn open(b: &Backend, ws_path: &Path, name: &str, naming: Naming, s: &Start, 
         .flat_map(|p| &mut p.folders)
         .flat_map(|f| &mut f.workspaces)
         .find(|w| w.path == ws_path || state::expand_home(&w.path) == state::expand_home(ws_path))
-        .ok_or_else(|| format!("no existe el workspace {}", ws_path.display()))?;
+        .ok_or_else(|| trf!("workspace {} doesn't exist", "no existe el workspace {}", ws_path.display()))?;
     let existing = match naming {
         Naming::Reuse => w.tabs.iter().position(|t| t.name == name),
         Naming::Fresh => None,
@@ -322,7 +324,7 @@ pub fn open(b: &Backend, ws_path: &Path, name: &str, naming: Naming, s: &Start, 
         Some(i) => {
             let id = &w.tabs[i].id;
             if b.sessions.lock().unwrap().get(id).is_some_and(Option::is_none) {
-                return Err(format!("«{name}» sigue en marcha"));
+                return Err(trf!("“{name}” is still running", "«{name}» sigue en marcha"));
             }
             w.tabs[i].kind = s.kind.clone();
             w.tabs[i].session = None;
@@ -403,7 +405,7 @@ pub fn hook_args(b: &Backend) -> impl Fn(&TabKind, &Launch) -> (Vec<String>, Vec
 
 /// Find an integration by id.
 pub fn find(b: &Backend, id: &str) -> Res<Integration> {
-    load(&b.config_dir)?.into_iter().find(|i| i.id == id).ok_or_else(|| format!("no existe el agente «{id}»"))
+    load(&b.config_dir)?.into_iter().find(|i| i.id == id).ok_or_else(|| trf!("agent “{id}” doesn't exist", "no existe el agente «{id}»"))
 }
 
 // ── commands ─────────────────────────────────────────────────────────────
@@ -446,7 +448,7 @@ pub fn integrations_save(app: AppHandle, b: State<Backend>, list: Vec<Integratio
     for i in &mut list {
         i.name = i.name.trim().to_string();
         if i.name.is_empty() {
-            return Err("cada agente necesita un nombre".into());
+            return Err(tr("every agent needs a name", "cada agente necesita un nombre").into());
         }
         if i.id.trim().is_empty() {
             i.id = slug(&i.name);
@@ -455,14 +457,14 @@ pub fn integrations_save(app: AppHandle, b: State<Backend>, list: Vec<Integratio
             i.id = format!("agente-{}", stamp());
         }
         if !seen.insert(i.id.clone()) {
-            return Err(format!("dos agentes con el id «{}»", i.id));
+            return Err(trf!("two agents with the id “{}”", "dos agentes con el id «{}»", i.id));
         }
         split_args(&i.args).map_err(|e| format!("{}: {e}", i.name))?;
         if i.prompt == PromptMode::Flag && i.prompt_flag.trim().is_empty() {
-            return Err(format!("{}: falta el flag del prompt (p. ej. -p)", i.name));
+            return Err(trf!("{}: missing the prompt flag (e.g. -p)", "{}: falta el flag del prompt (p. ej. -p)", i.name));
         }
         if let Some(k) = i.env.keys().find(|k| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
-            return Err(format!("{}: variable de entorno inválida «{k}»", i.name));
+            return Err(trf!("{}: invalid environment variable “{k}”", "{}: variable de entorno inválida «{k}»", i.name));
         }
     }
     save(&b.config_dir, &list)?;

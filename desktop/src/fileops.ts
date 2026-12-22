@@ -8,6 +8,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import "./fileops.css";
+import { t } from "./i18n";
 
 export interface FileNode { name: string; path: string; dir: boolean; kids: FileNode[] }
 
@@ -55,9 +56,11 @@ function askConflict(names: string[], into: string): Promise<OnConflict | null> 
   return new Promise((resolve) => {
     const wrap = el("div", "overlay fo-dialog");
     const box = el("div", "fo-box");
-    const what = names.length === 1 ? `Ya existe «${names[0]}»` : `Ya existen ${names.length} elementos (${names.slice(0, 3).join(", ")}${names.length > 3 ? "…" : ""})`;
-    box.append(el("p", "", `${what} en ${into || "la raíz del workspace"}. ¿Quieres reemplazarlo?`));
-    box.append(el("p", "muted", "Lo reemplazado va a la Papelera."));
+    const list = `${names.slice(0, 3).join(", ")}${names.length > 3 ? "…" : ""}`;
+    const what = names.length === 1 ? t(`«${names[0]}» already exists`, `Ya existe «${names[0]}»`) : t(`${names.length} items already exist (${list})`, `Ya existen ${names.length} elementos (${list})`);
+    const where = into || t("the workspace root", "la raíz del workspace");
+    box.append(el("p", "", t(`${what} in ${where}. Do you want to replace it?`, `${what} en ${where}. ¿Quieres reemplazarlo?`)));
+    box.append(el("p", "muted", t("Replaced items go to the Trash.", "Lo reemplazado va a la Papelera.")));
     const row = el("div", "row");
     const done = (v: OnConflict | null) => {
       wrap.remove();
@@ -70,9 +73,9 @@ function askConflict(names: string[], into: string): Promise<OnConflict | null> 
       row.append(b);
       return b;
     };
-    btn("Cancelar", "", null);
-    btn("Conservar ambos", "", "keep");
-    btn("Reemplazar", "danger", "replace");
+    btn(t("Cancel", "Cancelar"), "", null);
+    btn(t("Keep Both", "Conservar ambos"), "", "keep");
+    btn(t("Replace", "Reemplazar"), "danger", "replace");
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") done(null);
       e.stopPropagation();
@@ -104,15 +107,15 @@ export async function transfer(sources: string[], dest: string, moving: boolean)
   const ws = host.ws();
   if (!ws || !sources.length) return;
   try {
-    let t = await invoke<Transfer>("fs_transfer", { ws, sources, dest, moving, conflict: "ask" });
-    if (t.conflicts.length) {
-      const choice = await askConflict(t.conflicts, dest);
+    let tr = await invoke<Transfer>("fs_transfer", { ws, sources, dest, moving, conflict: "ask" });
+    if (tr.conflicts.length) {
+      const choice = await askConflict(tr.conflicts, dest);
       if (!choice) return;
-      t = await invoke<Transfer>("fs_transfer", { ws, sources, dest, moving, conflict: choice });
+      tr = await invoke<Transfer>("fs_transfer", { ws, sources, dest, moving, conflict: choice });
     }
     if (dest) host.expanded().add(dest);
-    await afterChange(t.done[0]);
-    if (t.done.length) host.toast(`${moving ? "Movido" : "Copiado"}: ${t.done.map(baseOf).join(", ")}`);
+    await afterChange(tr.done[0]);
+    if (tr.done.length) host.toast(`${moving ? t("Moved", "Movido") : t("Copied", "Copiado")}: ${tr.done.map(baseOf).join(", ")}`);
   } catch (e) {
     host.toast(e);
     afterChange();
@@ -122,12 +125,15 @@ export async function transfer(sources: string[], dest: string, moving: boolean)
 async function remove(rel: string, dir: boolean) {
   const ws = host.ws();
   if (!ws) return;
-  const ok = await host.confirm(`¿Mover ${dir ? "la carpeta " : ""}«${baseOf(rel)}» a la Papelera? Se puede recuperar desde Finder.`, "Mover a la Papelera");
+  const ok = await host.confirm(
+    t(`Move ${dir ? "the folder " : ""}«${baseOf(rel)}» to the Trash? You can restore it from Finder.`, `¿Mover ${dir ? "la carpeta " : ""}«${baseOf(rel)}» a la Papelera? Se puede recuperar desde Finder.`),
+    t("Move to Trash", "Mover a la Papelera"),
+  );
   if (!ok) return;
   try {
     await invoke("fs_delete", { ws, rels: [rel] });
     if (host.sel() === rel) host.select(null);
-    host.toast(`«${baseOf(rel)}» está en la Papelera`);
+    host.toast(t(`«${baseOf(rel)}» is in the Trash`, `«${baseOf(rel)}» está en la Papelera`));
   } catch (e) {
     host.toast(e);
   }
@@ -142,7 +148,7 @@ function copyItems(rels: string[], cut: boolean) {
   clip = { paths: rels.map(abs), cut };
   document.querySelectorAll("#explorer .node.cut").forEach((n) => n.classList.remove("cut"));
   host.render();
-  host.toast(`${cut ? "Cortado" : "Copiado"}: ${rels.map(baseOf).join(", ")} (⌘V para pegar)`);
+  host.toast(`${cut ? t("Cut", "Cortado") : t("Copied", "Copiado")}: ${rels.map(baseOf).join(", ")} ${t("(⌘V to paste)", "(⌘V para pegar)")}`);
 }
 
 async function paste(into: string) {
@@ -277,16 +283,16 @@ export function menuItems(item: Item, node: FileNode) {
   const sep = () => m.append(el("div", "fo-sep"));
   const folder = folderFor(node.path, node.dir);
   sep();
-  item("Nuevo archivo…", "", () => startNew(folder, false));
-  item("Nueva carpeta…", "", () => startNew(folder, true));
+  item(t("New File…", "Nuevo archivo…"), "", () => startNew(folder, false));
+  item(t("New Folder…", "Nueva carpeta…"), "", () => startNew(folder, true));
   sep();
-  item("Cortar", "⌘X", () => copyItems([node.path], true));
-  item("Copiar", "⌘C", () => copyItems([node.path], false));
-  if (clip) item("Pegar", "⌘V", () => paste(folder));
-  item("Duplicar", "", () => transfer([abs(node.path)], parentOf(node.path), false));
+  item(t("Cut", "Cortar"), "⌘X", () => copyItems([node.path], true));
+  item(t("Copy", "Copiar"), "⌘C", () => copyItems([node.path], false));
+  if (clip) item(t("Paste", "Pegar"), "⌘V", () => paste(folder));
+  item(t("Duplicate", "Duplicar"), "", () => transfer([abs(node.path)], parentOf(node.path), false));
   sep();
-  item("Renombrar…", "F2", () => startRename(node.path));
-  item("Eliminar", "⌘⌫", () => remove(node.path, node.dir));
+  item(t("Rename…", "Renombrar…"), "F2", () => startRename(node.path));
+  item(t("Delete", "Eliminar"), "⌘⌫", () => remove(node.path, node.dir));
 }
 
 /// Context menu on the tree's empty space: acts in the root.
@@ -302,9 +308,9 @@ function rootMenu(x: number, y: number) {
     };
     m.append(it);
   };
-  item("Nuevo archivo…", "", () => startNew("", false));
-  item("Nueva carpeta…", "", () => startNew("", true));
-  if (clip) item("Pegar", "⌘V", () => paste(""));
+  item(t("New File…", "Nuevo archivo…"), "", () => startNew("", false));
+  item(t("New Folder…", "Nueva carpeta…"), "", () => startNew("", true));
+  if (clip) item(t("Paste", "Pegar"), "⌘V", () => paste(""));
   m.hidden = false;
   m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
   m.style.top = `${Math.min(y, window.innerHeight - m.offsetHeight - 4)}px`;
@@ -396,7 +402,7 @@ function rowDrags() {
     target = targetAt(e.clientX, e.clientY);
     const copying = e.altKey;
     const bad = target?.kind === "folder" && !copying && pointless(start.rel, target.rel);
-    ghost.dataset.mode = target?.kind === "term" ? "pegar ruta" : !target || bad ? "" : copying ? "copiar" : "mover";
+    ghost.dataset.mode = target?.kind === "term" ? t("paste path", "pegar ruta") : !target || bad ? "" : copying ? t("copy", "copiar") : t("move", "mover");
     highlight(target, bad);
   });
   window.addEventListener("mouseup", (e) => {
@@ -412,15 +418,15 @@ function rowDrags() {
     const swallow = (c: MouseEvent) => c.stopPropagation();
     window.addEventListener("click", swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener("click", swallow, true), 0);
-    const t = targetAt(e.clientX, e.clientY);
-    if (t?.kind === "term") {
+    const tg = targetAt(e.clientX, e.clientY);
+    if (tg?.kind === "term") {
       host.pasteToTerminal(shellQuote(abs(s.rel)) + " ");
-    } else if (t?.kind === "folder") {
-      if (!e.altKey && pointless(s.rel, t.rel)) {
-        if (t.rel === s.rel || t.rel.startsWith(s.rel + "/")) host.toast("No se puede mover una carpeta dentro de sí misma");
+    } else if (tg?.kind === "folder") {
+      if (!e.altKey && pointless(s.rel, tg.rel)) {
+        if (tg.rel === s.rel || tg.rel.startsWith(s.rel + "/")) host.toast(t("Can't move a folder into itself", "No se puede mover una carpeta dentro de sí misma"));
         return;
       }
-      transfer([abs(s.rel)], t.rel, !e.altKey);
+      transfer([abs(s.rel)], tg.rel, !e.altKey);
     }
   });
 }

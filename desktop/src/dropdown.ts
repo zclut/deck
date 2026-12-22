@@ -3,6 +3,8 @@
 // (hidden) in the page, so code keeps reading `value` and listening for
 // `change`; this only draws a button and a list in its place.
 
+import { t } from "./i18n";
+
 const done = new WeakSet<HTMLSelectElement>();
 let openPop: { pop: HTMLElement; close: () => void } | null = null;
 
@@ -110,11 +112,11 @@ function show(sel: HTMLSelectElement, btn: HTMLElement, refresh: () => void) {
   if (later.length) {
     const sep = document.createElement("div");
     sep.className = "dd-group";
-    sep.textContent = "Más";
+    sep.textContent = t("More", "Más");
     sep.hidden = true;
     const moreRow = document.createElement("div");
     moreRow.className = "dd-more";
-    moreRow.textContent = `Ver más (${later.length})`;
+    moreRow.textContent = t(`Show more (${later.length})`, `Ver más (${later.length})`);
     moreRow.onmousedown = (e) => e.preventDefault();
     moreRow.onclick = (e) => {
       e.stopPropagation();

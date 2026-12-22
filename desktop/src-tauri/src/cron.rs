@@ -5,6 +5,8 @@
 //! testable; `next_after` converts from and to Unix time with the system's
 //! time zone (`localtime_r` / `mktime`).
 
+use deck::i18n::tr;
+use deck::trf;
 use serde::{Deserialize, Serialize};
 
 /// A parsed cron expression: one bit per allowed value.
@@ -31,22 +33,22 @@ fn field(text: &str, min: u32, max: u32, names: &[&str], name_base: u32) -> Resu
         if let Some(i) = names.iter().position(|n| *n == l) {
             return Ok(i as u32 + name_base);
         }
-        let n: u32 = s.parse().map_err(|_| format!("valor inválido «{s}»"))?;
+        let n: u32 = s.parse().map_err(|_| trf!("invalid value “{s}”", "valor inválido «{s}»"))?;
         if n < min || n > max {
-            return Err(format!("«{n}» fuera de rango ({min}-{max})"));
+            return Err(trf!("“{n}” out of range ({min}-{max})", "«{n}» fuera de rango ({min}-{max})"));
         }
         Ok(n)
     };
     let mut bits = 0u64;
     for part in text.split(',') {
         if part.is_empty() {
-            return Err("lista con un elemento vacío".into());
+            return Err(tr("list with an empty item", "lista con un elemento vacío").into());
         }
         let (range, step) = match part.split_once('/') {
             Some((r, s)) => {
-                let s: u32 = s.parse().map_err(|_| format!("paso inválido «{s}»"))?;
+                let s: u32 = s.parse().map_err(|_| trf!("invalid step “{s}”", "paso inválido «{s}»"))?;
                 if s == 0 {
-                    return Err("el paso no puede ser 0".into());
+                    return Err(tr("the step can't be 0", "el paso no puede ser 0").into());
                 }
                 (r, s)
             }
@@ -57,7 +59,7 @@ fn field(text: &str, min: u32, max: u32, names: &[&str], name_base: u32) -> Resu
         } else if let Some((a, b)) = range.split_once('-') {
             let (a, b) = (value(a)?, value(b)?);
             if a > b {
-                return Err(format!("rango al revés «{range}»"));
+                return Err(trf!("backwards range “{range}”", "rango al revés «{range}»"));
             }
             (a, b)
         } else {
@@ -78,7 +80,7 @@ impl Cron {
     pub fn parse(expr: &str) -> Result<Cron, String> {
         let f: Vec<&str> = expr.split_whitespace().collect();
         if f.len() != 5 {
-            return Err(format!("se esperan 5 campos (min hora día mes díasemana), hay {}", f.len()));
+            return Err(trf!("expected 5 fields (min hour day month weekday), got {}", "se esperan 5 campos (min hora día mes díasemana), hay {}", f.len()));
         }
         let (minutes, _) = field(f[0], 0, 59, &[], 0)?;
         let (hours, _) = field(f[1], 0, 23, &[], 0)?;
@@ -243,10 +245,10 @@ pub enum When {
 }
 
 fn hhmm(at: &str) -> Result<(u32, u32), String> {
-    let (h, m) = at.trim().split_once(':').ok_or_else(|| format!("hora inválida «{at}» (HH:MM)"))?;
-    let (h, m): (u32, u32) = (h.parse().map_err(|_| "hora inválida")?, m.parse().map_err(|_| "minuto inválido")?);
+    let (h, m) = at.trim().split_once(':').ok_or_else(|| trf!("invalid time “{at}” (HH:MM)", "hora inválida «{at}» (HH:MM)"))?;
+    let (h, m): (u32, u32) = (h.parse().map_err(|_| tr("invalid hour", "hora inválida"))?, m.parse().map_err(|_| tr("invalid minute", "minuto inválido"))?);
     if h > 23 || m > 59 {
-        return Err(format!("hora inválida «{at}»"));
+        return Err(trf!("invalid time “{at}”", "hora inválida «{at}»"));
     }
     Ok((h, m))
 }
@@ -255,7 +257,7 @@ impl When {
     /// The cron equivalent (None for `Every`).
     pub fn cron(&self) -> Result<Option<Cron>, String> {
         match self {
-            When::Every { minutes } if *minutes == 0 => Err("el intervalo debe ser al menos 1 minuto".into()),
+            When::Every { minutes } if *minutes == 0 => Err(tr("the interval must be at least 1 minute", "el intervalo debe ser al menos 1 minuto").into()),
             When::Every { .. } => Ok(None),
             When::Daily { at } => {
                 let (h, m) = hhmm(at)?;

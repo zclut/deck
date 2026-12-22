@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use deck::trf;
 use deck::{files, trash};
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +57,7 @@ fn rel_of(root: &Path, p: &Path) -> String {
 /// A name typed by the user for one file: no folders, nothing special.
 fn check_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
-        bail!("nombre no válido: «{name}»");
+        bail!(trf!("invalid name: “{name}”", "nombre no válido: «{name}»"));
     }
     Ok(())
 }
@@ -70,19 +71,19 @@ pub fn create(root: &Path, rel: &str, dir: bool) -> Result<PathBuf> {
     }
     let path = trash::inside(root, Path::new(rel))?;
     if exists(&path) {
-        bail!("«{rel}» ya existe");
+        bail!(trf!("“{rel}” already exists", "«{rel}» ya existe"));
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("crear {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| trf!("create {}", "crear {}", parent.display()))?;
     }
     if dir {
-        std::fs::create_dir(&path).with_context(|| format!("crear {}", path.display()))?;
+        std::fs::create_dir(&path).with_context(|| trf!("create {}", "crear {}", path.display()))?;
     } else {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .with_context(|| format!("crear {}", path.display()))?;
+            .with_context(|| trf!("create {}", "crear {}", path.display()))?;
     }
     Ok(path)
 }
@@ -98,9 +99,9 @@ pub fn rename(root: &Path, rel: &str, name: &str) -> Result<PathBuf> {
     }
     let same_but_case = from.file_name().is_some_and(|f| f.to_string_lossy().to_lowercase() == name.to_lowercase());
     if exists(&to) && !same_but_case {
-        bail!("ya existe «{name}» en esa carpeta");
+        bail!(trf!("“{name}” already exists in that folder", "ya existe «{name}» en esa carpeta"));
     }
-    std::fs::rename(&from, &to).with_context(|| format!("renombrar {}", from.display()))?;
+    std::fs::rename(&from, &to).with_context(|| trf!("rename {}", "renombrar {}", from.display()))?;
     Ok(to)
 }
 
@@ -118,15 +119,15 @@ pub fn delete(root: &Path, bin: &Path, rels: &[String]) -> Result<usize> {
 pub fn transfer(root: &Path, bin: &Path, sources: &[PathBuf], dest: &str, moving: bool, on: OnConflict) -> Result<Transfer> {
     let dest = target_dir(root, dest)?;
     if !dest.is_dir() {
-        bail!("{} no es una carpeta", dest.display());
+        bail!(trf!("{} is not a folder", "{} no es una carpeta", dest.display()));
     }
     let mut out = Transfer::default();
     // Check everything first: either all is done or nothing.
     for src in sources {
-        let meta = std::fs::symlink_metadata(src).with_context(|| format!("{} no existe", src.display()))?;
-        let name = src.file_name().with_context(|| format!("{}: sin nombre", src.display()))?;
+        let meta = std::fs::symlink_metadata(src).with_context(|| trf!("{} doesn't exist", "{} no existe", src.display()))?;
+        let name = src.file_name().with_context(|| trf!("{}: no name", "{}: sin nombre", src.display()))?;
         if meta.is_dir() && dest.starts_with(src) {
-            bail!("no se puede meter «{}» dentro de sí misma", name.to_string_lossy());
+            bail!(trf!("can't move “{}” into itself", "no se puede meter «{}» dentro de sí misma", name.to_string_lossy()));
         }
         let to = dest.join(name);
         if to == *src {
@@ -134,7 +135,7 @@ pub fn transfer(root: &Path, bin: &Path, sources: &[PathBuf], dest: &str, moving
         }
         if exists(&to) {
             if src.starts_with(&to) {
-                bail!("«{}» contiene lo que se mueve", name.to_string_lossy());
+                bail!(trf!("“{}” contains what is being moved", "«{}» contiene lo que se mueve", name.to_string_lossy()));
             }
             out.conflicts.push(name.to_string_lossy().into_owned());
         }
@@ -157,9 +158,9 @@ pub fn transfer(root: &Path, bin: &Path, sources: &[PathBuf], dest: &str, moving
             let to = if taken && on == OnConflict::Keep { free_name(&dest, Path::new(name)) } else { to };
             std::fs::rename(src, &to).map_err(|e| {
                 if e.raw_os_error() == Some(libc_exdev()) {
-                    anyhow::anyhow!("{} está en otro disco: cópialo con ⌥", src.display())
+                    anyhow::anyhow!(trf!("{} is on another disk: copy it with ⌥", "{} está en otro disco: cópialo con ⌥", src.display()))
                 } else {
-                    anyhow::anyhow!("mover {}: {e}", src.display())
+                    anyhow::anyhow!(trf!("move {}: {e}", "mover {}: {e}", src.display()))
                 }
             })?;
             out.done.push(rel_of(root, &to));

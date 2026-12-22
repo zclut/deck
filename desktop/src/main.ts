@@ -19,6 +19,7 @@ import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
 import { installDropdowns } from "./dropdown";
+import { syncLang, t, translateStatic } from "./i18n";
 import { forgetPreview, previewDirty, previewKind, renderPreview } from "./preview";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
@@ -43,6 +44,8 @@ if (import.meta.env.DEV) {
 }
 
 installDropdowns();
+translateStatic();
+syncLang();
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -212,7 +215,7 @@ function toast(msg: unknown) {
   toastTimer = window.setTimeout(() => (t.hidden = true), 3500);
 }
 
-function confirmBox(text: string, yes = "Cerrar"): Promise<boolean> {
+function confirmBox(text: string, yes = t("Close", "Cerrar")): Promise<boolean> {
   return new Promise((resolve) => {
     $("confirm-text").textContent = text;
     $("confirm-yes").textContent = yes;
@@ -244,7 +247,7 @@ function renderTree() {
     const folded = collapsed.has(p.name);
     head.append(el("span", "chev", folded ? "▸" : "▾"), el("span", "grow", p.name));
     const addF = el("button", "row-btn", "+");
-    addF.title = `Añadir carpeta a «${p.name}»`;
+    addF.title = t(`Add folder to “${p.name}”`, `Añadir carpeta a «${p.name}»`);
     addF.onclick = (e) => {
       e.stopPropagation();
       addFolder(pi);
@@ -267,7 +270,7 @@ function renderTree() {
         const fr = el("div", "row folder");
         fr.append(el("span", "ico", "▤"), el("span", "grow", f.name));
         const nw = el("button", "row-btn", "+");
-        nw.title = "Nuevo workspace (rama) en esta carpeta";
+        nw.title = t("New workspace (branch) in this folder", "Nuevo workspace (rama) en esta carpeta");
         nw.onclick = (e) => {
           e.stopPropagation();
           openNewWorkspace(f.path);
@@ -303,7 +306,7 @@ function renderTree() {
     root.append(box);
   });
   if (!tree.projects.length) {
-    const empty = el("button", "lnav-new", "+ Nuevo proyecto");
+    const empty = el("button", "lnav-new", t("+ New project", "+ Nuevo proyecto"));
     empty.onclick = () => addProject();
     root.append(empty);
   }
@@ -312,7 +315,7 @@ function renderTree() {
 /// The "⋯" of a sidebar row; `open` gets where to show its menu.
 function moreBtn(open: (x: number, y: number) => void): HTMLElement {
   const b = el("button", "row-btn more", "⋯");
-  b.title = "Más opciones";
+  b.title = t("More options", "Más opciones");
   b.onclick = (e) => {
     e.stopPropagation();
     const r = b.getBoundingClientRect();
@@ -381,22 +384,22 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
   const p = tree.projects[pi];
   if (!p) return;
   popMenu(x, y, [
-    ["Renombrar", () => renameInline(row, p.name, async (name) => {
+    [t("Rename", "Renombrar"), () => renameInline(row, p.name, async (name) => {
       await invoke("project_rename", { index: pi, name });
       if (collapsed.delete(p.name)) collapsed.add(name);
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     })],
-    ["Añadir carpeta…", () => addFolder(pi)],
-    ["Nuevo workspace…", () => openNewWorkspace(p.folders[0]?.path)],
+    [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
+    [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
     null,
-    ["Quitar proyecto de Deck…", async () => {
+    [t("Remove project from Deck…", "Quitar proyecto de Deck…"), async () => {
       const alive = p.folders.flatMap((f) => f.workspaces).flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
-      const extra = alive ? ` Se cerrarán ${alive} consola(s) abierta(s).` : "";
-      if (!(await confirmBox(`¿Quitar «${p.name}» de Deck? Sus carpetas siguen en el disco.${extra}`, "Quitar"))) return;
+      const extra = alive ? t(` ${alive} open console(s) will be closed.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "";
+      if (!(await confirmBox(t(`Remove “${p.name}” from Deck? Its folders stay on disk.${extra}`, `¿Quitar «${p.name}» de Deck? Sus carpetas siguen en el disco.${extra}`), t("Remove", "Quitar")))) return;
       try {
         await invoke("project_remove", { index: pi });
         await reload();
-        toast(`«${p.name}» quitado de Deck`);
+        toast(t(`“${p.name}” removed from Deck`, `«${p.name}» quitado de Deck`));
       } catch (e) {
         toast(e);
       }
@@ -408,15 +411,15 @@ function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLEleme
   const f = tree.projects[pi]?.folders[fi];
   if (!f) return;
   popMenu(x, y, [
-    ["Nuevo workspace…", () => openNewWorkspace(f.path)],
-    ["Renombrar", () => renameInline(row, f.name, (name) => invoke("folder_rename", { project: pi, folder: fi, name }))],
-    ["Mostrar en Finder", () => invoke("reveal", { path: f.path }).catch(toast)],
-    ["Copiar ruta", () => copy(f.path)],
+    [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(f.path)],
+    [t("Rename", "Renombrar"), () => renameInline(row, f.name, (name) => invoke("folder_rename", { project: pi, folder: fi, name }))],
+    [t("Reveal in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: f.path }).catch(toast)],
+    [t("Copy path", "Copiar ruta"), () => copy(f.path)],
     null,
-    ["Quitar carpeta del proyecto…", async () => {
+    [t("Remove folder from project…", "Quitar carpeta del proyecto…"), async () => {
       const alive = f.workspaces.flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
-      const extra = alive ? ` Se cerrarán ${alive} consola(s) abierta(s).` : "";
-      if (!(await confirmBox(`¿Quitar «${f.name}» del proyecto? La carpeta y sus worktrees siguen en el disco.${extra}`, "Quitar"))) return;
+      const extra = alive ? t(` ${alive} open console(s) will be closed.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "";
+      if (!(await confirmBox(t(`Remove “${f.name}” from the project? The folder and its worktrees stay on disk.${extra}`, `¿Quitar «${f.name}» del proyecto? La carpeta y sus worktrees siguen en el disco.${extra}`), t("Remove", "Quitar")))) return;
       try {
         await invoke("folder_remove", { project: pi, folder: fi });
         await reload();
@@ -595,19 +598,19 @@ function showTerm() {
   if (!activeTab) return;
   const info = findTab(activeTab);
   if (!info) return;
-  const t = termFor(activeTab);
-  t.box.dataset.id = activeTab;
-  t.box.style.transform = "";
-  t.box.style.width = "";
-  t.mount(host);
-  t.term.options.disableStdin = false;
+  const tm = termFor(activeTab);
+  tm.box.dataset.id = activeTab;
+  tm.box.style.transform = "";
+  tm.box.style.width = "";
+  tm.mount(host);
+  tm.term.options.disableStdin = false;
   lastSize = "";
-  if (!t.attached) {
-    t.attached = true;
+  if (!tm.attached) {
+    tm.attached = true;
     try {
-      t.fit.fit();
+      tm.fit.fit();
     } catch {}
-    const { rows, cols } = t.size();
+    const { rows, cols } = tm.size();
     invoke("open_tab", { id: activeTab, rows, cols })
       .then(() => {
         lastSize = "";
@@ -617,12 +620,12 @@ function showTerm() {
   } else fitActive();
   if (info.t.status === "exited") {
     bar.replaceChildren(
-      el("span", "", `Proceso terminado (código ${info.t.code ?? 0}).`),
-      Object.assign(el("button", "primary", "Reiniciar"), { onclick: () => restart(info.t.id) }),
+      el("span", "", t(`Process exited (code ${info.t.code ?? 0}).`, `Proceso terminado (código ${info.t.code ?? 0}).`)),
+      Object.assign(el("button", "primary", t("Restart", "Reiniciar")), { onclick: () => restart(info.t.id) }),
     );
     bar.classList.add("show");
   }
-  if (!diffActive() && !typingElsewhere()) t.term.focus();
+  if (!diffActive() && !typingElsewhere()) tm.term.focus();
 }
 
 /// True while a field outside the terminals has the keyboard (⌘P, ⌘K,
@@ -694,7 +697,7 @@ function placeMenu(m: HTMLElement, anchor: HTMLElement) {
 }
 
 async function commandsMenu(anchor: HTMLElement) {
-  if (!activeWs) return toast("Elige un workspace primero");
+  if (!activeWs) return toast(t("Pick a workspace first", "Elige un workspace primero"));
   const m = $("menu");
   let list: SavedCmd[] = [];
   let warning: string | null = null;
@@ -704,7 +707,7 @@ async function commandsMenu(anchor: HTMLElement) {
     toast(e);
   }
   m.replaceChildren();
-  const ORIGIN = { global: "", project: "proyecto", repo: ".deck.toml" };
+  const ORIGIN = { global: "", project: t("project", "proyecto"), repo: ".deck.toml" };
   for (const c of list) {
     const it = el("div", "item");
     it.title = c.run;
@@ -717,11 +720,11 @@ async function commandsMenu(anchor: HTMLElement) {
     };
     m.append(it);
   }
-  if (!list.length) m.append(el("div", "menu-empty", "Aún no hay comandos guardados"));
+  if (!list.length) m.append(el("div", "menu-empty", t("No saved commands yet", "Aún no hay comandos guardados")));
   if (warning) m.append(el("div", "sep", warning));
   m.append(el("div", "sep"));
   const add = el("div", "item");
-  add.append(el("span", "ico muted", "+"), el("span", "", "Nuevo comando…"));
+  add.append(el("span", "ico muted", "+"), el("span", "", t("New command…", "Nuevo comando…")));
   add.onclick = (e) => {
     e.stopPropagation();
     commandForm(anchor);
@@ -739,7 +742,7 @@ function commandForm(anchor: HTMLElement) {
   const badge = el("div", "cf-badge");
   badge.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5l7 7-7 7"/><path d="M13 19h6"/></svg>`;
   const txt = el("div");
-  txt.append(el("div", "cf-title", "Nuevo comando"), el("div", "cf-sub", "Se abre en una tab nueva del workspace"));
+  txt.append(el("div", "cf-title", t("New command", "Nuevo comando")), el("div", "cf-sub", t("Opens in a new tab of the workspace", "Se abre en una tab nueva del workspace")));
   head.append(badge, txt);
 
   const name = el("input") as HTMLInputElement;
@@ -747,17 +750,17 @@ function commandForm(anchor: HTMLElement) {
   const run = el("input") as HTMLInputElement;
   run.placeholder = "cargo test --workspace";
   run.spellcheck = name.spellcheck = false;
-  const nameRow = el("label", "", "Nombre");
+  const nameRow = el("label", "", t("Name", "Nombre"));
   nameRow.append(name);
   const shell = el("div", "cf-shell");
   shell.append(el("span", "", "$"), run);
-  const runRow = el("label", "", "Comando");
-  runRow.append(shell, el("span", "cf-hint", "Se ejecuta con tu shell: pipes, alias y && funcionan."));
+  const runRow = el("label", "", t("Command", "Comando"));
+  runRow.append(shell, el("span", "cf-hint", t("Runs in your shell: pipes, aliases and && work.", "Se ejecuta con tu shell: pipes, alias y && funcionan.")));
 
   const save = el("button", "primary") as HTMLButtonElement;
-  save.append("Guardar y ejecutar", el("kbd", "", "⏎"));
+  save.append(t("Save and run", "Guardar y ejecutar"), el("kbd", "", "⏎"));
   const cancel = el("button", "");
-  cancel.append("Cancelar", el("kbd", "", "esc"));
+  cancel.append(t("Cancel", "Cancelar"), el("kbd", "", "esc"));
   const sync = () => (save.disabled = !name.value.trim() || !run.value.trim());
   sync();
   const go = async () => {
@@ -781,7 +784,7 @@ function commandForm(anchor: HTMLElement) {
     };
   }
   const foot = el("div", "cf-foot");
-  foot.append(el("span", "grow", "Guardado en config.toml"), cancel, save);
+  foot.append(el("span", "grow", t("Saved in config.toml", "Guardado en config.toml")), cancel, save);
 
   f.append(head, nameRow, runRow, foot);
   m.append(f);
@@ -833,7 +836,7 @@ function templateMenu(anchor: HTMLElement) {
   });
   m.append(el("div", "sep"));
   const cfg = el("div", "item");
-  cfg.append(el("span", "ico muted", "⚙"), el("span", "", "Configurar agentes…"));
+  cfg.append(el("span", "ico muted", "⚙"), el("span", "", t("Set up agents…", "Configurar agentes…")));
   cfg.onclick = () => {
     m.hidden = true;
     openAgentsEditor();
@@ -1084,12 +1087,12 @@ function fileMenu(x: number, y: number, node: FNode) {
     };
     m.append(it);
   };
-  if (!node.dir) item("Abrir", "⏎", () => openPath(node.path));
-  item("Abrir con su app", "", () => invoke("open_file", { path: full }).catch(toast));
-  item("Mostrar en Finder", "⌘⏎", () => invoke("reveal", { path: full }).catch(toast));
-  item("Copiar ruta", "", () => copy(full));
-  item("Copiar ruta relativa", "", () => copy(node.path));
-  if (node.dir) item("Buscar en la carpeta", "", () => searchIn(node.path));
+  if (!node.dir) item(t("Open", "Abrir"), "⏎", () => openPath(node.path));
+  item(t("Open with its app", "Abrir con su app"), "", () => invoke("open_file", { path: full }).catch(toast));
+  item(t("Reveal in Finder", "Mostrar en Finder"), "⌘⏎", () => invoke("reveal", { path: full }).catch(toast));
+  item(t("Copy path", "Copiar ruta"), "", () => copy(full));
+  item(t("Copy relative path", "Copiar ruta relativa"), "", () => copy(node.path));
+  if (node.dir) item(t("Search in folder", "Buscar en la carpeta"), "", () => searchIn(node.path));
   menuItems(item, node);
   m.hidden = false;
   m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
@@ -1099,7 +1102,7 @@ document.addEventListener("mousedown", (e) => {
   if (!$("ctx").contains(e.target as Node)) $("ctx").hidden = true;
 });
 function copy(text: string) {
-  navigator.clipboard.writeText(text).then(() => toast(`Copiado: ${text}`), toast);
+  navigator.clipboard.writeText(text).then(() => toast(t(`Copied: ${text}`, `Copiado: ${text}`)), toast);
 }
 
 $("refresh-files").onclick = () => loadFiles(true);
@@ -1175,10 +1178,10 @@ async function runSearch() {
   const seq = ++searchSeq;
   if (!q || !ws) {
     $("search-results").replaceChildren();
-    $("search-summary").textContent = searchScope ? `En ${searchScope}/` : "";
+    $("search-summary").textContent = searchScope ? t(`In ${searchScope}/`, `En ${searchScope}/`) : "";
     return;
   }
-  $("search-summary").textContent = "Buscando…";
+  $("search-summary").textContent = t("Searching…", "Buscando…");
   let hits: { path: string; line: number; text: string }[] = [];
   try {
     hits = await invoke("search", { path: ws, query: q, regex: searchRegex, case: searchCase });
@@ -1194,10 +1197,13 @@ async function runSearch() {
   } catch {}
   const byFile = new Map<string, typeof hits>();
   for (const h of hits) byFile.set(h.path, [...(byFile.get(h.path) ?? []), h]);
-  const scope = searchScope ? ` en ${searchScope}/` : "";
+  const scope = searchScope ? t(` in ${searchScope}/`, ` en ${searchScope}/`) : "";
   $("search-summary").textContent = hits.length
-    ? `${hits.length}${hits.length >= 2000 ? "+" : ""} resultados en ${byFile.size} ficheros${scope}`
-    : `Sin resultados${scope}`;
+    ? t(
+        `${hits.length}${hits.length >= 2000 ? "+" : ""} results in ${byFile.size} files${scope}`,
+        `${hits.length}${hits.length >= 2000 ? "+" : ""} resultados en ${byFile.size} ficheros${scope}`,
+      )
+    : t(`No results${scope}`, `Sin resultados${scope}`);
   const frag = document.createDocumentFragment();
   for (const [path, list] of byFile) {
     const i = path.lastIndexOf("/");
@@ -1353,10 +1359,10 @@ function renderQuick() {
   let shownRecent = false, shownRest = false;
   list.forEach((it, i) => {
     if (it.recent && !shownRecent) {
-      box.append(el("div", "sep", "abiertos recientemente"));
+      box.append(el("div", "sep", t("recently opened", "abiertos recientemente")));
       shownRecent = true;
     } else if (!it.recent && shownRecent && !shownRest) {
-      box.append(el("div", "sep", "ficheros"));
+      box.append(el("div", "sep", t("files", "ficheros")));
       shownRest = true;
     }
     const slash = it.path.lastIndexOf("/");
@@ -1370,7 +1376,7 @@ function renderQuick() {
     };
     box.append(r);
   });
-  if (!list.length) box.append(el("div", "sep", "Sin coincidencias"));
+  if (!list.length) box.append(el("div", "sep", t("No matches", "Sin coincidencias")));
   box.querySelector(".item.sel")?.scrollIntoView({ block: "nearest" });
 }
 
@@ -1415,10 +1421,10 @@ $("quick-wrap").onmousedown = (e) => {
   if (e.target === $("quick-wrap")) closeQuick();
 };
 
-registerSideView({ id: "explorer", title: "Explorador", icon: ICON.files, pane: "explorer-pane", action: "side.explorer", onShow: () => loadFiles() });
+registerSideView({ id: "explorer", title: t("Explorer", "Explorador"), icon: ICON.files, pane: "explorer-pane", action: "side.explorer", onShow: () => loadFiles() });
 registerSideView({
   id: "search",
-  title: "Buscar",
+  title: t("Search", "Buscar"),
   icon: ICON.search,
   pane: "search-pane",
   action: "side.search",
@@ -1428,23 +1434,23 @@ registerSideView({
     input.select();
   },
 });
-registerSideView({ id: "changes", title: "Control de código fuente", icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
+registerSideView({ id: "changes", title: t("Source Control", "Control de código fuente"), icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
 
 // Agents set up by hand: a section of the settings page.
 registerSettingsSection({
   id: "agents",
-  title: "Agentes",
+  title: t("Agents", "Agentes"),
   render: (host) => {
     host.replaceChildren();
-    const intro = el("p", "muted", "Claude, Codex, Copilot, Antigravity… añadidos a mano: comando, argumentos y cómo recibe el prompt.");
+    const intro = el("p", "muted", t("Claude, Codex, Copilot, Antigravity… added by hand: command, arguments and how it takes the prompt.", "Claude, Codex, Copilot, Antigravity… añadidos a mano: comando, argumentos y cómo recibe el prompt."));
     const list = el("div", "agents-list");
     for (const i of integrations) {
       const r = el("div", "row");
-      r.append(el("span", "grow", i.name), el("span", i.found ? "muted" : "warn-text", i.found ? (i.resolved ?? i.command) : i.command ? "no encontrado" : "sin comando"));
+      r.append(el("span", "grow", i.name), el("span", i.found ? "muted" : "warn-text", i.found ? (i.resolved ?? i.command) : i.command ? t("not found", "no encontrado") : t("no command", "sin comando")));
       r.onclick = () => openAgentsEditor(i.id);
       list.append(r);
     }
-    const btn = el("button", "primary", "Editar agentes…");
+    const btn = el("button", "primary", t("Edit agents…", "Editar agentes…"));
     btn.onclick = () => openAgentsEditor();
     host.append(intro, list, btn);
   },
@@ -1498,20 +1504,20 @@ $("nav-search").onclick = () => openPalette();
 $("nav-auto").onclick = () => openPage("automations");
 
 async function addProject() {
-  const path = await invoke<string | null>("pick_folder", { prompt: "Carpeta del nuevo proyecto" }).catch((e) => (toast(e), null));
+  const path = await invoke<string | null>("pick_folder", { prompt: t("Folder of the new project", "Carpeta del nuevo proyecto") }).catch((e) => (toast(e), null));
   if (!path) return;
   try {
     const ws = await invoke<string>("project_add", { path, name: null });
     await reload();
     selectWs(ws);
-    toast(`Proyecto «${path.split("/").pop()}» añadido`);
+    toast(t(`Project “${path.split("/").pop()}” added`, `Proyecto «${path.split("/").pop()}» añadido`));
   } catch (e) {
     toast(e);
   }
 }
 async function addFolder(project: number) {
   const name = tree.projects[project]?.name ?? "";
-  const path = await invoke<string | null>("pick_folder", { prompt: `Carpeta para añadir a «${name}»` }).catch((e) => (toast(e), null));
+  const path = await invoke<string | null>("pick_folder", { prompt: t(`Folder to add to “${name}”`, `Carpeta para añadir a «${name}»`) }).catch((e) => (toast(e), null));
   if (!path) return;
   try {
     const ws = await invoke<string>("folder_add", { project, path });
@@ -1535,7 +1541,7 @@ initNewWorkspace({
       activeTab = tab;
       renderTabs();
     }
-    toast("Workspace listo");
+    toast(t("Workspace ready", "Workspace listo"));
   },
 });
 
@@ -1581,9 +1587,9 @@ drawSide();
 // ── pages in the main area (Ajustes) ────────────────────────────────────
 
 const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLElement) => void }> = {
-  settings: { title: "Ajustes", icon: ICON.gear, render: (host) => renderSettings(host) },
+  settings: { title: t("Settings", "Ajustes"), icon: ICON.gear, render: (host) => renderSettings(host) },
   automations: {
-    title: "Automations",
+    title: t("Automations", "Automatizaciones"),
     icon: ICON.clock,
     render: (host) => {
       const wrap = el("div", "auto-page");
@@ -1602,7 +1608,7 @@ function openPage(id: string) {
 }
 
 async function closePage(id: string) {
-  if (id.startsWith("pv:") && previewDirty(id.slice(3)) && !(await confirmBox("Hay cambios sin guardar en este fichero. ¿Cerrar y descartarlos?", "Descartar"))) return;
+  if (id.startsWith("pv:") && previewDirty(id.slice(3)) && !(await confirmBox(t("This file has unsaved changes. Close and discard them?", "Hay cambios sin guardar en este fichero. ¿Cerrar y descartarlos?"), t("Discard", "Descartar")))) return;
   if (id.startsWith("pv:")) forgetPreview(id.slice(3));
   const i = openPages.indexOf(id);
   if (i >= 0) openPages.splice(i, 1);
@@ -1700,28 +1706,29 @@ function cycleTab(d: number) {
   showTab(tabs[(i + d + tabs.length) % tabs.length].id);
 }
 
-registerAction({ id: "app.settings", label: "Abrir ajustes", group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
-registerAction({ id: "app.quickOpen", label: "Abrir fichero por nombre", group: "General", keys: ["cmd+p"], run: () => openQuick() });
-registerAction({ id: "app.palette", label: "Ir a workspace o tab", group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
-registerAction({ id: "ws.new", label: "Nuevo workspace (rama)", group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
-registerAction({ id: "tab.new", label: "Nueva tab", group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
+const PANELS = t("Panels", "Paneles");
+registerAction({ id: "app.settings", label: t("Open settings", "Abrir ajustes"), group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
+registerAction({ id: "app.quickOpen", label: t("Open file by name", "Abrir fichero por nombre"), group: "General", keys: ["cmd+p"], run: () => openQuick() });
+registerAction({ id: "app.palette", label: t("Go to workspace or tab", "Ir a workspace o tab"), group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
+registerAction({ id: "ws.new", label: t("New workspace (branch)", "Nuevo workspace (rama)"), group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
+registerAction({ id: "tab.new", label: t("New tab", "Nueva tab"), group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
 registerAction({
   id: "tab.close",
-  label: "Cerrar tab",
+  label: t("Close tab", "Cerrar tab"),
   group: "Tabs",
   keys: ["cmd+w"],
   run: () => closeActiveDiff() || (activePage ? closePage(activePage) : activeTab && closeTab(activeTab)),
 });
-registerAction({ id: "tab.next", label: "Tab siguiente", group: "Tabs", keys: ["cmd+shift+]"], run: () => cycleTab(1) });
-registerAction({ id: "tab.prev", label: "Tab anterior", group: "Tabs", keys: ["cmd+shift+["], run: () => cycleTab(-1) });
+registerAction({ id: "tab.next", label: t("Next tab", "Tab siguiente"), group: "Tabs", keys: ["cmd+shift+]"], run: () => cycleTab(1) });
+registerAction({ id: "tab.prev", label: t("Previous tab", "Tab anterior"), group: "Tabs", keys: ["cmd+shift+["], run: () => cycleTab(-1) });
 for (let n = 1; n <= 9; n++) {
-  registerAction({ id: `tab.go${n}`, label: `Ir a la tab ${n}`, group: "Tabs", keys: [`cmd+${n}`], run: () => wsTabs()[n - 1] && showTab(wsTabs()[n - 1].id) });
+  registerAction({ id: `tab.go${n}`, label: t(`Go to tab ${n}`, `Ir a la tab ${n}`), group: "Tabs", keys: [`cmd+${n}`], run: () => wsTabs()[n - 1] && showTab(wsTabs()[n - 1].id) });
 }
-registerAction({ id: "side.toggle", label: "Mostrar/ocultar panel derecho", group: "Paneles", keys: ["cmd+b", "cmd+\\"], run: () => toggleSide() });
-registerAction({ id: "left.toggle", label: "Mostrar/ocultar proyectos (izquierda)", group: "Paneles", keys: ["cmd+l"], run: () => toggleLeft() });
-registerAction({ id: "side.explorer", label: "Explorador", group: "Paneles", keys: ["cmd+shift+e"], run: () => sideView("explorer") });
-registerAction({ id: "side.search", label: "Buscar en ficheros", group: "Paneles", keys: ["cmd+shift+f"], run: () => sideView("search") });
-registerAction({ id: "side.changes", label: "Control de código fuente", group: "Paneles", keys: ["cmd+shift+g"], run: () => sideView("changes") });
+registerAction({ id: "side.toggle", label: t("Show/hide right panel", "Mostrar/ocultar panel derecho"), group: PANELS, keys: ["cmd+b", "cmd+\\"], run: () => toggleSide() });
+registerAction({ id: "left.toggle", label: t("Show/hide projects (left)", "Mostrar/ocultar proyectos (izquierda)"), group: PANELS, keys: ["cmd+l"], run: () => toggleLeft() });
+registerAction({ id: "side.explorer", label: t("Explorer", "Explorador"), group: PANELS, keys: ["cmd+shift+e"], run: () => sideView("explorer") });
+registerAction({ id: "side.search", label: t("Search in files", "Buscar en ficheros"), group: PANELS, keys: ["cmd+shift+f"], run: () => sideView("search") });
+registerAction({ id: "side.changes", label: t("Source Control", "Control de código fuente"), group: PANELS, keys: ["cmd+shift+g"], run: () => sideView("changes") });
 
 window.addEventListener("keydown", (e) => handleKey(e));
 
@@ -1787,7 +1794,7 @@ listen<{ id: string; state: AgentState }>("agent", (e) => {
 });
 listen<string>("daemon-error", (e) => toast(e.payload));
 listen("gone", () => {
-  toast("Se perdió el daemon; reconectando…");
+  toast(t("Lost the daemon; reconnecting…", "Se perdió el daemon; reconectando…"));
   setTimeout(() => invoke("reconnect").then(() => {
     for (const t of terms.values()) t.attached = false;
     reload();

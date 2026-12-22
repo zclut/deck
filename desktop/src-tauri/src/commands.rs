@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use deck::config::{self, Origin};
+use deck::i18n::tr;
 use deck::model::{Launch, TabKind};
 use serde_json::{Value, json};
 use tauri::State;
@@ -20,7 +21,7 @@ fn owner(b: &Backend, path: &PathBuf) -> Res<(String, PathBuf)> {
             }
         }
     }
-    Err("workspace not found".into())
+    Err(tr("workspace not found", "workspace no encontrado").into())
 }
 
 /// The saved commands visible in the workspace at `path`.
@@ -48,7 +49,7 @@ pub fn commands_list(b: State<Backend>, path: PathBuf) -> Res<Value> {
 pub fn command_add(b: State<Backend>, name: String, run: String) -> Res<()> {
     let (name, run) = (name.trim(), run.trim());
     if name.is_empty() || run.is_empty() {
-        return Err("el nombre y el comando no pueden estar vacíos".into());
+        return Err(tr("the name and the command can't be empty", "el nombre y el comando no pueden estar vacíos").into());
     }
     config::append_command(&b.config_dir, name, run).map(|_| ()).map_err(err)
 }
@@ -59,7 +60,7 @@ pub fn command_tab(b: State<Backend>, path: PathBuf, name: String) -> Res<String
     let (cfg, _) = config::load(&b.config_dir);
     let (project, repo) = owner(&b, &path)?;
     let (list, _) = config::commands_for(&cfg, &project, &repo);
-    let c = list.iter().find(|c| c.name == name).ok_or("unknown command")?;
+    let c = list.iter().find(|c| c.name == name).ok_or(tr("unknown command", "comando desconocido"))?;
     let launch: Launch = c.launch();
     push_tab(&b, &path, &c.name, TabKind::Command, launch)
 }

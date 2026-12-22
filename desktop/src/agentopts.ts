@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { el } from "./ext";
+import { t } from "./i18n";
 
 /// The models worth showing first: the newest of each Claude family, or
 /// the first few of the others.
@@ -62,54 +63,62 @@ const SPECS: Record<string, Spec> = {
   claude: {
     choices: [
       {
-        label: "Modelo",
+        label: t("Model", "Modelo"),
         flag: "--model",
         custom: true,
         live: "claude",
         values: [
-          ["", "Por defecto"],
+          ["", t("Default", "Por defecto")],
           ["claude-opus-5-6", "Opus 5.6"],
           ["claude-sonnet-5-6", "Sonnet 5.6"],
           ["claude-haiku-5-5", "Haiku 5.5"],
           ["claude-fable-5-2", "Fable 5.2"],
         ],
         extra: [
-          ["opus", "Opus (siempre la última)"],
-          ["sonnet", "Sonnet (siempre la última)"],
-          ["haiku", "Haiku (siempre la última)"],
+          ["opus", t("Opus (always the latest)", "Opus (siempre la última)")],
+          ["sonnet", t("Sonnet (always the latest)", "Sonnet (siempre la última)")],
+          ["haiku", t("Haiku (always the latest)", "Haiku (siempre la última)")],
         ],
-        hint: "La lista sale de tu cuenta de Claude. Una versión fija no cambia sola; «siempre la última» usa la más nueva de esa familia.",
+        hint: t(
+          "The list comes from your Claude account. A fixed version never changes by itself; “always the latest” uses the newest of that family.",
+          "La lista sale de tu cuenta de Claude. Una versión fija no cambia sola; «siempre la última» usa la más nueva de esa familia.",
+        ),
       },
       {
-        label: "Permisos",
+        label: t("Permissions", "Permisos"),
         flag: "--permission-mode",
-        values: [["", "Preguntar (por defecto)"], ["plan", "Solo planificar"], ["acceptEdits", "Aceptar ediciones"], ["bypassPermissions", "Sin preguntar nada"]],
-        hint: "«Sin preguntar nada» deja que ejecute cualquier comando.",
+        values: [
+          ["", t("Ask (default)", "Preguntar (por defecto)")],
+          ["plan", t("Plan only", "Solo planificar")],
+          ["acceptEdits", t("Accept edits", "Aceptar ediciones")],
+          ["bypassPermissions", t("Never ask", "Sin preguntar nada")],
+        ],
+        hint: t("“Never ask” lets it run any command.", "«Sin preguntar nada» deja que ejecute cualquier comando."),
       },
     ],
-    toggles: [{ label: "Seguir la última conversación", args: ["--continue"] }],
+    toggles: [{ label: t("Continue the last conversation", "Seguir la última conversación"), args: ["--continue"] }],
   },
   codex: {
     choices: [
-      { label: "Modelo", flag: "-m", custom: true, live: "codex", values: [["", "Por defecto"], ["gpt-5-codex", "GPT-5 Codex"], ["gpt-5", "GPT-5"]], hint: "La lista es la que Codex guarda en ~/.codex/models_cache.json." },
+      { label: t("Model", "Modelo"), flag: "-m", custom: true, live: "codex", values: [["", t("Default", "Por defecto")], ["gpt-5-codex", "GPT-5 Codex"], ["gpt-5", "GPT-5"]], hint: t("The list is the one Codex keeps in ~/.codex/models_cache.json.", "La lista es la que Codex guarda en ~/.codex/models_cache.json.") },
       {
         label: "Sandbox",
         flag: "-s",
-        values: [["", "Por defecto"], ["read-only", "Solo lectura"], ["workspace-write", "Escribir en el workspace"], ["danger-full-access", "Acceso total"]],
+        values: [["", t("Default", "Por defecto")], ["read-only", t("Read only", "Solo lectura")], ["workspace-write", t("Write in the workspace", "Escribir en el workspace")], ["danger-full-access", t("Full access", "Acceso total")]],
       },
     ],
     toggles: [
-      { label: "Automático (--full-auto)", args: ["--full-auto"] },
-      { label: "Buscar en la web", args: ["--search"] },
+      { label: t("Automatic (--full-auto)", "Automático (--full-auto)"), args: ["--full-auto"] },
+      { label: t("Web search", "Buscar en la web"), args: ["--search"] },
     ],
   },
   gemini: {
-    choices: [{ label: "Modelo", flag: "-m", custom: true, values: [["", "Por defecto"], ["gemini-2.5-pro", "Gemini 2.5 Pro"], ["gemini-2.5-flash", "Gemini 2.5 Flash"]] }],
-    toggles: [{ label: "Aprobar todo (--yolo)", args: ["--yolo"], danger: true }],
+    choices: [{ label: t("Model", "Modelo"), flag: "-m", custom: true, values: [["", t("Default", "Por defecto")], ["gemini-2.5-pro", "Gemini 2.5 Pro"], ["gemini-2.5-flash", "Gemini 2.5 Flash"]] }],
+    toggles: [{ label: t("Approve everything (--yolo)", "Aprobar todo (--yolo)"), args: ["--yolo"], danger: true }],
   },
   copilot: {
-    choices: [{ label: "Modelo", flag: "--model", custom: true, values: [["", "Por defecto"], ["claude-sonnet-4.5", "Claude Sonnet 4.5"], ["gpt-5", "GPT-5"]] }],
-    toggles: [{ label: "Permitir todas las herramientas", args: ["--allow-all-tools"], danger: true }],
+    choices: [{ label: t("Model", "Modelo"), flag: "--model", custom: true, values: [["", t("Default", "Por defecto")], ["claude-sonnet-4.5", "Claude Sonnet 4.5"], ["gpt-5", "GPT-5"]] }],
+    toggles: [{ label: t("Allow all tools", "Permitir todas las herramientas"), args: ["--allow-all-tools"], danger: true }],
   },
 };
 
@@ -206,9 +215,9 @@ export function argsEditor(command: string, args: string, change: (args: string)
   extra.className = "mono";
   if (!spec) {
     extra.value = args;
-    extra.placeholder = "--model … (opcional)";
+    extra.placeholder = t("--model … (optional)", "--model … (opcional)");
     extra.oninput = () => change(extra.value);
-    box.append(row("Argumentos", extra, "Se añaden al comando del agente."));
+    box.append(row(t("Arguments", "Argumentos"), extra, t("Added to the agent’s command.", "Se añaden al comando del agente.")));
     return box;
   }
   const p = parse(spec, args);
@@ -221,20 +230,20 @@ export function argsEditor(command: string, args: string, change: (args: string)
     const own = el("input");
     own.className = "mono";
     own.spellcheck = false;
-    own.placeholder = "nombre del modelo";
+    own.placeholder = t("model name", "nombre del modelo");
     let more = new Set<string>();
     const fill = (values: [string, string][]) => {
       // Main ones, aliases, "Otro…", then the rest (behind "Ver más").
       const all = [...values.filter(([v]) => !more.has(v)), ...(c.extra ?? []), ...values.filter(([v]) => more.has(v))];
       const now = p.choice.get(c.flag) ?? cur;
       const known = all.some(([v]) => v === now);
-      const opt = ([v, t]: [string, string]) => {
-        const o = Object.assign(el("option", "", t), { value: v });
+      const opt = ([v, label]: [string, string]) => {
+        const o = Object.assign(el("option", "", label), { value: v });
         if (more.has(v)) o.dataset.more = "";
         return o;
       };
       sel.replaceChildren(...all.filter(([v]) => !more.has(v)).map(opt));
-      if (c.custom) sel.append(Object.assign(el("option", "", "Otro…"), { value: "\u0000other" }));
+      if (c.custom) sel.append(Object.assign(el("option", "", t("Other…", "Otro…")), { value: "\u0000other" }));
       sel.append(...all.filter(([v]) => more.has(v)).map(opt));
       own.value = known ? "" : now;
       own.hidden = known;
@@ -246,7 +255,7 @@ export function argsEditor(command: string, args: string, change: (args: string)
         if (!list.length) return;
         // The newest of each family first; the rest behind "Ver más".
         more = new Set(list.map(([id]) => id).filter((id) => !main(c.live!, list).includes(id)));
-        fill([["", "Por defecto"], ...list.filter(([id]) => !more.has(id)), ...list.filter(([id]) => more.has(id))]);
+        fill([["", t("Default", "Por defecto")], ...list.filter(([id]) => !more.has(id)), ...list.filter(([id]) => more.has(id))]);
       });
     }
     sel.onchange = () => {
@@ -268,11 +277,11 @@ export function argsEditor(command: string, args: string, change: (args: string)
 
   if (spec.toggles.length) {
     const chips = el("div", "args-chips");
-    spec.toggles.forEach((t, i) => {
-      const chip = el("button", "chip" + (p.toggle.has(i) ? " on" : "") + (t.danger ? " danger" : ""));
+    spec.toggles.forEach((tg, i) => {
+      const chip = el("button", "chip" + (p.toggle.has(i) ? " on" : "") + (tg.danger ? " danger" : ""));
       chip.type = "button";
-      chip.textContent = t.label;
-      chip.title = t.args.join(" ") + (t.danger ? " — el agente actúa sin pedir permiso" : "");
+      chip.textContent = tg.label;
+      chip.title = tg.args.join(" ") + (tg.danger ? t(" — the agent acts without asking permission", " — el agente actúa sin pedir permiso") : "");
       chip.onclick = () => {
         p.toggle.has(i) ? p.toggle.delete(i) : p.toggle.add(i);
         chip.classList.toggle("on", p.toggle.has(i));
@@ -280,16 +289,16 @@ export function argsEditor(command: string, args: string, change: (args: string)
       };
       chips.append(chip);
     });
-    box.append(row("Opciones", chips));
+    box.append(row(t("Options", "Opciones"), chips));
   }
 
   extra.value = p.extra;
-  extra.placeholder = "otros flags (opcional)";
+  extra.placeholder = t("other flags (optional)", "otros flags (opcional)");
   extra.oninput = () => {
     p.extra = extra.value;
     emit();
   };
-  box.append(row("Más argumentos", extra));
+  box.append(row(t("More arguments", "Más argumentos"), extra));
   return box;
 }
 

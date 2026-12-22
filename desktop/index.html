@@ -12,54 +12,54 @@
         <nav id="sidebar">
           <div class="drag-strip" data-tauri-drag-region></div>
           <div class="lnav">
-            <button id="nav-search" class="lnav-search" title="Ir a workspace, tab o fichero (⌘K)">
+            <button id="nav-search" class="lnav-search" title="Ir a workspace, tab o fichero (⌘K)" data-en-title="Go to workspace, tab or file (⌘K)">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-              <span>Search</span><kbd>⌘K</kbd>
+              <span data-en="Search">Buscar</span><kbd>⌘K</kbd>
             </button>
-            <button id="nav-auto" class="lnav-item" title="Tareas programadas">
+            <button id="nav-auto" class="lnav-item" title="Tareas programadas" data-en-title="Scheduled tasks">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><circle cx="16.5" cy="16.5" r="3.2" fill="var(--bg-1)"/><path d="M16.5 15.2v1.4l.9.7"/></svg>
-              <span>Automations</span>
+              <span data-en="Automations">Automatizaciones</span>
             </button>
           </div>
           <section class="lsec" id="lsec-bots"><div id="bots-pane" class="pane"></div></section>
           <div class="lsec-head" data-tauri-drag-region>
-            <span class="grow">Projects</span>
-            <button id="add-project" class="lsec-btn" title="Nuevo proyecto desde una carpeta">+</button>
+            <span class="grow" data-en="Projects">Proyectos</span>
+            <button id="add-project" class="lsec-btn" title="Nuevo proyecto desde una carpeta" data-en-title="New project from a folder">+</button>
           </div>
           <div id="tree"></div>
         </nav>
         <main id="main">
           <div id="tabbar" data-tauri-drag-region>
             <div id="tabs"></div>
-            <button id="new-tab" class="icon" title="Nueva tab (⌘T)">+</button>
+            <button id="new-tab" class="icon" title="Nueva tab (⌘T)" data-en-title="New tab (⌘T)">+</button>
             <div class="spacer" data-tauri-drag-region></div>
-            <button id="cmd-btn" title="Comandos personalizados"><span class="plus">+</span><span class="lbl">Command</span></button>
+            <button id="cmd-btn" title="Comandos personalizados" data-en-title="Custom commands"><span class="plus">+</span><span class="lbl" data-en="Command">Comando</span></button>
           </div>
           <div id="term-host"></div>
           <div id="page-host" hidden></div>
           <div id="term-empty" class="empty">
-            <p>Sin tabs en este workspace.</p>
-            <p class="muted">⌘T para abrir claude, codex o una shell.</p>
+            <p data-en="No tabs in this workspace.">Sin tabs en este workspace.</p>
+            <p class="muted" data-en="⌘T to open claude, codex or a shell.">⌘T para abrir claude, codex o una shell.</p>
           </div>
           <div id="term-exited" class="exited-bar"></div>
         </main>
         <aside id="side">
-          <div id="side-grip" title="Arrastra para cambiar el ancho"></div>
+          <div id="side-grip" title="Arrastra para cambiar el ancho" data-en-title="Drag to resize"></div>
           <nav id="activity" data-tauri-drag-region></nav>
           <div id="explorer-pane" class="pane" hidden>
             <div class="pane-head">
               <span id="explorer-root" class="grow"></span>
-              <button id="refresh-files" class="icon" title="Recargar">↻</button>
-              <button id="collapse-all" class="icon" title="Plegar carpetas">⊟</button>
-              <button id="reveal-btn" class="icon" title="Mostrar en Finder">↗</button>
+              <button id="refresh-files" class="icon" title="Recargar" data-en-title="Reload">↻</button>
+              <button id="collapse-all" class="icon" title="Plegar carpetas" data-en-title="Collapse folders">⊟</button>
+              <button id="reveal-btn" class="icon" title="Mostrar en Finder" data-en-title="Reveal in Finder">↗</button>
             </div>
             <div id="explorer" tabindex="0"></div>
           </div>
           <div id="search-pane" class="pane" hidden>
             <div class="search-box">
-              <input id="search-input" placeholder="Buscar" spellcheck="false" />
-              <button id="search-case" class="toggle" title="Distinguir mayúsculas (⌥⌘C)">Aa</button>
-              <button id="search-regex" class="toggle" title="Expresión regular (⌥⌘R)">.*</button>
+              <input id="search-input" placeholder="Buscar" data-en-ph="Search" spellcheck="false" />
+              <button id="search-case" class="toggle" title="Distinguir mayúsculas (⌥⌘C)" data-en-title="Match case (⌥⌘C)">Aa</button>
+              <button id="search-regex" class="toggle" title="Expresión regular (⌥⌘R)" data-en-title="Regular expression (⌥⌘R)">.*</button>
             </div>
             <div id="search-summary" class="muted"></div>
             <div id="search-results"></div>
@@ -72,21 +72,21 @@
         <div id="status-left"></div>
         <div class="spacer"></div>
         <div id="usage"></div>
-        <button id="open-settings" class="sb-item" title="Ajustes (⌘,)">⚙</button>
+        <button id="open-settings" class="sb-item" title="Ajustes (⌘,)" data-en-title="Settings (⌘,)">⚙</button>
       </footer>
 
       <div id="parking" hidden><div id="tasks-pane" class="pane"></div></div>
       <div id="menu" class="popup" hidden></div>
       <div id="quick-wrap" class="overlay" hidden>
         <div id="quick" class="finder">
-          <input id="quick-input" placeholder="Buscar ficheros por nombre (añade :línea para ir a una línea)" spellcheck="false" />
+          <input id="quick-input" placeholder="Buscar ficheros por nombre (añade :línea para ir a una línea)" data-en-ph="Search files by name (add :line to go to a line)" spellcheck="false" />
           <div id="quick-list" class="finder-list"></div>
         </div>
       </div>
       <div id="ctx" class="popup" hidden></div>
       <div id="palette-wrap" class="overlay" hidden>
         <div id="palette" class="finder">
-          <input id="palette-input" placeholder="Ir a workspace o tab…" />
+          <input id="palette-input" placeholder="Ir a workspace o tab…" data-en-ph="Go to workspace or tab…" />
           <div id="palette-list" class="finder-list"></div>
         </div>
       </div>
@@ -94,8 +94,8 @@
         <div id="confirm">
           <p id="confirm-text"></p>
           <div class="row">
-            <button id="confirm-no">Cancelar</button>
-            <button id="confirm-yes" class="danger">Cerrar</button>
+            <button id="confirm-no" data-en="Cancel">Cancelar</button>
+            <button id="confirm-yes" class="danger" data-en="Close">Cerrar</button>
           </div>
         </div>
       </div>

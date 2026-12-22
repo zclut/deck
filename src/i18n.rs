@@ -22,6 +22,35 @@ impl Lang {
     }
 }
 
+impl Lang {
+    /// The system's language: Spanish if the locale (`LC_ALL`, `LC_MESSAGES`,
+    /// `LANG`) or, on macOS, the first preferred language is Spanish.
+    pub fn system() -> Lang {
+        let es = |s: &str| s.trim().trim_start_matches(['(', '"', ' ', '\n']).to_ascii_lowercase().starts_with("es");
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(v) = std::env::var(var)
+                && !v.is_empty()
+                && v != "C"
+                && v != "POSIX"
+                && !v.starts_with("C.")
+            {
+                return if es(&v) { Lang::Es } else { Lang::En };
+            }
+        }
+        if cfg!(target_os = "macos")
+            && let Ok(out) = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).stderr(std::process::Stdio::null()).output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(first) = text.split(',').next()
+                && es(first)
+            {
+                return Lang::Es;
+            }
+        }
+        Lang::En
+    }
+}
+
 static LANG: AtomicU8 = AtomicU8::new(0);
 
 /// Chosen once at start, from config. Tests never change it (they run in

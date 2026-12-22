@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openDiff } from "./diffview";
 import { svg } from "./icons";
+import { t } from "./i18n";
 
 export interface Commit {
   hash: string;
@@ -52,7 +53,7 @@ export function initHistory(pane: HTMLElement, h0: HistoryHost) {
   host = h0;
   box = h("div", "scm-hist" + (open ? " open" : ""));
   const grip = h("div", "scm-hist-grip");
-  grip.title = "Arrastra para cambiar la altura";
+  grip.title = t("Drag to resize", "Arrastra para cambiar la altura");
   head = h("div", "scm-row scm-ghead scm-hist-head");
   count = h("span", "scm-badge");
   list = h("div", "scm-hist-list");
@@ -70,7 +71,7 @@ export function initHistory(pane: HTMLElement, h0: HistoryHost) {
 
 function drawHead() {
   head.innerHTML = svg(open ? "down" : "right", "tw");
-  head.append(h("span", "nm", "Historial"), count);
+  head.append(h("span", "nm", t("History", "Historial")), count);
   count.textContent = commits.length ? String(commits.length) + (more ? "+" : "") : "";
   count.hidden = !commits.length;
 }
@@ -121,7 +122,7 @@ async function load(fresh: boolean) {
     if (ws === forWs) {
       commits = [];
       more = false;
-      list.replaceChildren(h("div", "scm-empty", String(e).includes("not a git") ? "No es un repositorio git." : String(e)));
+      list.replaceChildren(h("div", "scm-empty", String(e).includes("not a git") ? t("Not a git repository.", "No es un repositorio git.") : String(e)));
     }
   } finally {
     loading = false;
@@ -133,11 +134,11 @@ function render() {
   const top = list.scrollTop;
   list.replaceChildren();
   if (!commits.length) {
-    list.append(h("div", "scm-empty", "Todavía no hay commits."));
+    list.append(h("div", "scm-empty", t("No commits yet.", "Todavía no hay commits.")));
     return;
   }
   commits.forEach((c, i) => list.append(commitRow(c, i === 0, i === commits.length - 1 && !more)));
-  if (more) list.append(h("div", "scm-hist-more", "Cargando más…"));
+  if (more) list.append(h("div", "scm-hist-more", t("Loading more…", "Cargando más…")));
   list.scrollTop = top;
 }
 
@@ -146,7 +147,7 @@ function commitRow(c: Commit, first: boolean, last: boolean) {
   const r = h("div", "scm-row scm-commit" + (expanded.has(c.hash) ? " open" : ""));
   const graph = h("span", "scm-graph" + (first ? " first" : "") + (last ? " last" : "") + (c.parents > 1 ? " merge" : ""));
   r.append(graph);
-  const subj = h("span", "nm", c.subject || "(sin mensaje)");
+  const subj = h("span", "nm", c.subject || t("(no message)", "(sin mensaje)"));
   r.append(subj);
   for (const ref of c.refs) {
     const name = ref.replace(/^HEAD -> /, "");
@@ -164,8 +165,8 @@ function commitRow(c: Commit, first: boolean, last: boolean) {
   r.oncontextmenu = (e) => {
     e.preventDefault();
     host.menu(e.clientX, e.clientY, [
-      { label: "Copiar hash del commit", fn: () => copy(c.hash) },
-      { label: "Copiar mensaje", fn: () => copy(c.body ? `${c.subject}\n\n${c.body}` : c.subject) },
+      { label: t("Copy Commit Hash", "Copiar hash del commit"), fn: () => copy(c.hash) },
+      { label: t("Copy Message", "Copiar mensaje"), fn: () => copy(c.body ? `${c.subject}\n\n${c.body}` : c.subject) },
     ]);
   };
   wrap.append(r);
@@ -180,7 +181,7 @@ async function drawFiles(c: Commit, wrap: HTMLElement) {
   wrap.append(fbox);
   let list = files.get(c.hash);
   if (!list) {
-    fbox.append(h("div", "scm-hist-more", "Cargando…"));
+    fbox.append(h("div", "scm-hist-more", t("Loading…", "Cargando…")));
     try {
       list = await invoke<CommitFile[]>("scm_commit_files", { path: forWs, hash: c.hash });
       files.set(c.hash, list);
@@ -210,7 +211,7 @@ async function drawFiles(c: Commit, wrap: HTMLElement) {
 }
 
 function copy(text: string) {
-  navigator.clipboard.writeText(text).then(() => host.toast("Copiado"), host.toast);
+  navigator.clipboard.writeText(text).then(() => host.toast(t("Copied", "Copiado")), host.toast);
 }
 
 /// Drag the section's top edge to change its height.

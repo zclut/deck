@@ -10,7 +10,9 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use deck::git::git_in;
+use deck::i18n::tr;
 use deck::side::{ChangeSection, GitMark};
+use deck::trf;
 use deck::{config, git, scm};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,7 +69,7 @@ fn section_from(s: &str) -> Result<ChangeSection> {
         "staged" => ChangeSection::Staged,
         "unstaged" => ChangeSection::Unstaged,
         "untracked" => ChangeSection::Untracked,
-        _ => bail!("sección desconocida: {s}"),
+        _ => bail!(trf!("unknown section: {s}", "sección desconocida: {s}")),
     })
 }
 
@@ -154,13 +156,13 @@ pub fn commit(dir: &Path, message: &str, mode: &str, amend: bool) -> Result<Stri
         git_in(dir, &["add", "-A"])?;
     }
     if message.trim().is_empty() && !amend {
-        bail!("Escribe un mensaje para confirmar");
+        bail!(tr("Type a message to commit", "Escribe un mensaje para confirmar"));
     }
     if !amend && !staged(dir) {
-        bail!("No hay cambios para confirmar");
+        bail!(tr("There are no changes to commit", "No hay cambios para confirmar"));
     }
     if amend && !has_head(dir) {
-        bail!("No hay ningún commit que modificar");
+        bail!(tr("There is no commit to amend", "No hay ningún commit que modificar"));
     }
     let mut args = vec!["commit", "-q"];
     if amend {
@@ -199,7 +201,7 @@ fn git_net(dir: &Path, args: &[&str]) -> Result<String> {
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .context("no pude ejecutar git")?;
+        .context(tr("couldn't run git", "no pude ejecutar git"))?;
     let err = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         let lines: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -208,7 +210,7 @@ fn git_net(dir: &Path, args: &[&str]) -> Result<String> {
             .copied()
             .filter(|l| l.starts_with("error:") || l.starts_with("fatal:") || l.starts_with("! ") || l.starts_with("CONFLICT"))
             .collect();
-        let why = if why.is_empty() { lines.last().copied().unwrap_or("error desconocido").to_string() } else { why.join(" ") };
+        let why = if why.is_empty() { lines.last().copied().unwrap_or(tr("unknown error", "error desconocido")).to_string() } else { why.join(" ") };
         bail!("git {}: {}", args.first().copied().unwrap_or(""), why.trim_start_matches("fatal: ").trim_start_matches("error: "));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -221,7 +223,7 @@ fn upstream(dir: &Path) -> Option<String> {
 fn current_branch(dir: &Path) -> Result<String> {
     let b = git_in(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
     if b.is_empty() {
-        bail!("HEAD no está en ninguna rama");
+        bail!(tr("HEAD is not on any branch", "HEAD no está en ninguna rama"));
     }
     Ok(b)
 }
@@ -231,27 +233,27 @@ fn default_remote(dir: &Path) -> Result<String> {
     if remotes.iter().any(|r| r == "origin") {
         return Ok("origin".into());
     }
-    remotes.into_iter().next().context("No hay remotos configurados")
+    remotes.into_iter().next().context(tr("No remotes configured", "No hay remotos configurados"))
 }
 
 pub fn pull(dir: &Path) -> Result<String> {
     if upstream(dir).is_none() {
-        bail!("La rama {} no tiene rama remota (publícala primero)", current_branch(dir)?);
+        bail!(trf!("Branch {} has no upstream branch (publish it first)", "La rama {} no tiene rama remota (publícala primero)", current_branch(dir)?));
     }
     git_net(dir, &["pull", "--no-edit"])?;
-    Ok("Extraído".into())
+    Ok(tr("Pulled", "Extraído").into())
 }
 
 /// Push; a branch without upstream is published (`push -u`).
 pub fn push(dir: &Path) -> Result<String> {
     if upstream(dir).is_some() {
         git_net(dir, &["push"])?;
-        return Ok("Enviado".into());
+        return Ok(tr("Pushed", "Enviado").into());
     }
     let branch = current_branch(dir)?;
     let remote = default_remote(dir)?;
     git_net(dir, &["push", "-u", &remote, &branch])?;
-    Ok(format!("Rama {branch} publicada en {remote}"))
+    Ok(trf!("Branch {branch} published to {remote}", "Rama {branch} publicada en {remote}"))
 }
 
 /// Pull then push, like VS Code's Sync.
@@ -261,12 +263,12 @@ pub fn sync(dir: &Path) -> Result<String> {
     }
     git_net(dir, &["pull", "--no-edit"])?;
     git_net(dir, &["push"])?;
-    Ok("Sincronizado".into())
+    Ok(tr("Synced", "Sincronizado").into())
 }
 
 pub fn fetch(dir: &Path) -> Result<String> {
     git_net(dir, &["fetch", "--all", "--prune"])?;
-    Ok("Recuperado".into())
+    Ok(tr("Fetched", "Recuperado").into())
 }
 
 // ── both sides of a file, for the diff editor ────────────────────────────
@@ -314,11 +316,11 @@ pub fn diff_sides(dir: &Path, path: &str, orig: Option<&str>, section: &str) -> 
             show(dir, &format!("HEAD:{}", orig.unwrap_or(path))),
             show(dir, &format!(":{path}")),
             format!("{} (HEAD)", orig.map(|o| o.rsplit('/').next().unwrap_or(o)).unwrap_or(name)),
-            format!("{name} (Índice)"),
+            trf!("{name} (Index)", "{name} (Índice)"),
         ),
-        ChangeSection::Unstaged => (show(dir, &format!(":{path}")), disk(dir, path)?, format!("{name} (Índice)"), format!("{name} (Árbol de trabajo)")),
-        ChangeSection::Untracked => (None, disk(dir, path)?, String::new(), format!("{name} (Sin seguimiento)")),
-        ChangeSection::Conflicts => (show(dir, &format!("HEAD:{path}")), disk(dir, path)?, format!("{name} (HEAD)"), format!("{name} (Árbol de trabajo)")),
+        ChangeSection::Unstaged => (show(dir, &format!(":{path}")), disk(dir, path)?, trf!("{name} (Index)", "{name} (Índice)"), trf!("{name} (Working Tree)", "{name} (Árbol de trabajo)")),
+        ChangeSection::Untracked => (None, disk(dir, path)?, String::new(), trf!("{name} (Untracked)", "{name} (Sin seguimiento)")),
+        ChangeSection::Conflicts => (show(dir, &format!("HEAD:{path}")), disk(dir, path)?, format!("{name} (HEAD)"), trf!("{name} (Working Tree)", "{name} (Árbol de trabajo)")),
     };
     Ok(json!({ "path": path, "section": section, "left": side_json(left, lt), "right": side_json(right, rt) }))
 }
@@ -330,7 +332,7 @@ fn commit_id(s: &str) -> Result<&str> {
     if (4..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit()) {
         Ok(s)
     } else {
-        bail!("commit no válido: {s}")
+        bail!(trf!("invalid commit: {s}", "commit no válido: {s}"))
     }
 }
 
@@ -448,15 +450,15 @@ pub fn checkout(dir: &Path, name: &str, create: bool) -> Result<String> {
     if create {
         git::check_branch_name(dir, name)?;
         git_in(dir, &["switch", "-c", name])?;
-        return Ok(format!("Rama {name} creada"));
+        return Ok(trf!("Branch {name} created", "Rama {name} creada"));
     }
     if git::branch_exists(dir, name) {
         git_in(dir, &["switch", name])?;
-        return Ok(format!("En la rama {name}"));
+        return Ok(trf!("On branch {name}", "En la rama {name}"));
     }
     let remote = git_in(dir, &["show-ref", "--verify", "-q", &format!("refs/remotes/{name}")]).is_ok();
     if !remote {
-        bail!("No existe la rama {name}");
+        bail!(trf!("Branch {name} doesn't exist", "No existe la rama {name}"));
     }
     let local = name.split_once('/').map(|(_, b)| b).unwrap_or(name);
     if git::branch_exists(dir, local) {
@@ -464,7 +466,7 @@ pub fn checkout(dir: &Path, name: &str, create: bool) -> Result<String> {
     } else {
         git_in(dir, &["switch", "-c", local, "--track", name])?;
     }
-    Ok(format!("En la rama {local}"))
+    Ok(trf!("On branch {local}", "En la rama {local}"))
 }
 
 // ── tauri commands ───────────────────────────────────────────────────────
@@ -525,7 +527,7 @@ pub async fn scm_generate(b: State<'_, Backend>, path: PathBuf, model: String) -
         .iter()
         .find(|m| m.name == model)
         .or(models.first())
-        .ok_or("No hay modelos para generar el mensaje (configura commit_models o instala claude/codex)")?
+        .ok_or(tr("No models to generate the message (set commit_models or install claude/codex)", "No hay modelos para generar el mensaje (configura commit_models o instala claude/codex)"))?
         .clone();
     blocking(move || generate(&path, &m.run)).await
 }
@@ -707,7 +709,7 @@ mod tests {
         commit(&a, "uno", "all", false).unwrap();
         assert!(pull(&a).is_err(), "no upstream yet");
         let msg = push(&a).unwrap();
-        assert!(msg.contains("publicada"), "{msg}");
+        assert!(msg.contains("published"), "{msg}");
         assert_eq!(status(&a).unwrap()["upstream"], "origin/main");
 
         let b = t.0.join("b");

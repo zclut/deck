@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use deck::i18n::tr;
 use deck::model::Project;
 use deck::state;
 use tauri::State;
@@ -46,9 +47,9 @@ pub fn project_add(b: State<Backend>, path: PathBuf, name: Option<String>) -> Re
 pub fn folder_add(b: State<Backend>, project: usize, path: PathBuf) -> Res<String> {
     let folder = state::new_folder(&path).map_err(err)?;
     let (mut projects, active) = b.load()?;
-    let p = projects.get_mut(project).ok_or("project not found")?;
+    let p = projects.get_mut(project).ok_or(tr("project not found", "proyecto no encontrado"))?;
     if p.folders.iter().any(|f| f.repo_path == folder.repo_path) {
-        return Err("esa carpeta ya está en el proyecto".into());
+        return Err(tr("that folder is already in the project", "esa carpeta ya está en el proyecto").into());
     }
     let ws = folder.workspaces[0].path.display().to_string();
     p.folders.push(folder);
@@ -64,7 +65,7 @@ pub fn folder_add(b: State<Backend>, project: usize, path: PathBuf) -> Res<Strin
 pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: String, base: String) -> Res<String> {
     let branch = branch.trim().to_string();
     if branch.is_empty() {
-        return Err("pon el nombre de la rama".into());
+        return Err(tr("enter the branch name", "pon el nombre de la rama").into());
     }
     let base = if base.trim().is_empty() { "HEAD".to_string() } else { base.trim().to_string() };
     let (r, br, bs) = (repo.clone(), branch.clone(), base.clone());
@@ -83,7 +84,7 @@ pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: Stri
             break;
         }
     }
-    let active = at.ok_or("folder not found")?;
+    let active = at.ok_or(tr("folder not found", "carpeta no encontrada"))?;
     b.save(&projects, active)?;
     Ok(path.display().to_string())
 }
@@ -93,10 +94,10 @@ pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: Stri
 pub fn project_rename(b: State<Backend>, index: usize, name: String) -> Res<()> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("el nombre no puede estar vacío".into());
+        return Err(tr("the name can't be empty", "el nombre no puede estar vacío").into());
     }
     let (mut projects, active) = b.load()?;
-    projects.get_mut(index).ok_or("project not found")?.name = name.to_string();
+    projects.get_mut(index).ok_or(tr("project not found", "proyecto no encontrado"))?.name = name.to_string();
     b.save(&projects, active)
 }
 
@@ -105,10 +106,10 @@ pub fn project_rename(b: State<Backend>, index: usize, name: String) -> Res<()> 
 pub fn project_remove(b: State<Backend>, index: usize) -> Res<()> {
     let (mut projects, active) = b.load()?;
     if index >= projects.len() {
-        return Err("project not found".into());
+        return Err(tr("project not found", "proyecto no encontrado").into());
     }
     if projects.len() == 1 {
-        return Err("es el único proyecto: crea otro antes de quitarlo".into());
+        return Err(tr("it's the only project: create another before removing it", "es el único proyecto: crea otro antes de quitarlo").into());
     }
     let gone = projects.remove(index);
     for t in gone.folders.iter().flat_map(|f| &f.workspaces).flat_map(|w| &w.tabs) {
@@ -123,10 +124,10 @@ pub fn project_remove(b: State<Backend>, index: usize) -> Res<()> {
 pub fn folder_rename(b: State<Backend>, project: usize, folder: usize, name: String) -> Res<()> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("el nombre no puede estar vacío".into());
+        return Err(tr("the name can't be empty", "el nombre no puede estar vacío").into());
     }
     let (mut projects, active) = b.load()?;
-    let f = projects.get_mut(project).and_then(|p| p.folders.get_mut(folder)).ok_or("folder not found")?;
+    let f = projects.get_mut(project).and_then(|p| p.folders.get_mut(folder)).ok_or(tr("folder not found", "carpeta no encontrada"))?;
     f.name = name.to_string();
     b.save(&projects, active)
 }
@@ -136,12 +137,12 @@ pub fn folder_rename(b: State<Backend>, project: usize, folder: usize, name: Str
 #[tauri::command]
 pub fn folder_remove(b: State<Backend>, project: usize, folder: usize) -> Res<()> {
     let (mut projects, active) = b.load()?;
-    let p = projects.get_mut(project).ok_or("project not found")?;
+    let p = projects.get_mut(project).ok_or(tr("project not found", "proyecto no encontrado"))?;
     if folder >= p.folders.len() {
-        return Err("folder not found".into());
+        return Err(tr("folder not found", "carpeta no encontrada").into());
     }
     if p.folders.len() == 1 {
-        return Err("es la única carpeta del proyecto: quita el proyecto entero".into());
+        return Err(tr("it's the project's only folder: remove the whole project", "es la única carpeta del proyecto: quita el proyecto entero").into());
     }
     let gone = p.folders.remove(folder);
     p.selected = 0;

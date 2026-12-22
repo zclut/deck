@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use deck::i18n::tr;
 use serde_json::{Map, Value};
 
 fn path_in(dir: &Path) -> PathBuf {
@@ -30,13 +31,32 @@ pub fn load(dir: &Path) -> Result<Value, String> {
 /// first, so a crash never leaves half a file).
 pub fn save(dir: &Path, value: &Value) -> Result<(), String> {
     if !value.is_object() {
-        return Err("los ajustes deben ser un objeto JSON".into());
+        return Err(tr("settings must be a JSON object", "los ajustes deben ser un objeto JSON").into());
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     let tmp = dir.join("desktop.json.tmp");
     fs::write(&tmp, text + "\n").map_err(|e| e.to_string())?;
     fs::rename(&tmp, path_in(dir)).map_err(|e| e.to_string())
+}
+
+/// The language setting ("auto", "en" or "es", shared with the TUI
+/// through config.toml) and the language it gives now.
+#[tauri::command]
+pub fn language_get() -> serde_json::Value {
+    let dir = deck::config::config_dir();
+    let lang = deck::config::language(&dir);
+    serde_json::json!({ "setting": deck::config::language_setting(&dir), "lang": deck::i18n::pick(lang, "en", "es") })
+}
+
+/// Choose the language ("auto", "en" or "es"); returns the one it gives.
+#[tauri::command]
+pub fn language_set(value: String) -> Result<String, String> {
+    let dir = deck::config::config_dir();
+    deck::config::set_language(&dir, &value).map_err(|e| format!("{e:#}"))?;
+    let lang = deck::config::language(&dir);
+    deck::i18n::set(lang);
+    Ok(deck::i18n::pick(lang, "en", "es").into())
 }
 
 #[tauri::command]

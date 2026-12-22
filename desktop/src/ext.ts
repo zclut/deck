@@ -1,6 +1,8 @@
 // What the agents, bots and tasks panes need from the main window. main.ts
 // fills it in (`setCtx`) so these modules never import main.ts.
 
+import { currentLang, t } from "./i18n";
+
 export interface WsChoice {
   path: string;
   label: string;
@@ -57,8 +59,8 @@ export function input(value: string, placeholder = ""): HTMLInputElement {
 
 export function select(options: [string, string][], value: string): HTMLSelectElement {
   const s = el("select");
-  for (const [v, t] of options) {
-    const o = el("option", "", t);
+  for (const [v, label] of options) {
+    const o = el("option", "", label);
     o.value = v;
     s.append(o);
   }
@@ -81,14 +83,14 @@ export function relTime(sec: number | null | undefined): string {
   const d = sec - Date.now() / 1000;
   const a = Math.abs(d);
   const s = a < 60 ? "<1 min" : a < 3600 ? `${Math.round(a / 60)} min` : a < 86400 ? `${Math.round(a / 3600)} h` : `${Math.round(a / 86400)} d`;
-  return d >= 0 ? `en ${s}` : `hace ${s}`;
+  return d >= 0 ? t(`in ${s}`, `en ${s}`) : t(`${s} ago`, `hace ${s}`);
 }
 
 export function dateTime(sec: number): string {
-  return new Date(sec * 1000).toLocaleString("es", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return new Date(sec * 1000).toLocaleString(currentLang(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 export function wsLabel(path: string | null | undefined): string {
-  if (!path) return "workspace actual";
+  if (!path) return t("current workspace", "workspace actual");
   return ctx.workspaces().find((w) => w.path === path)?.label ?? path.split("/").pop() ?? path;
 }

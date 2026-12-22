@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use deck::client::Client;
+use deck::i18n::tr;
 use deck::model::{Activity, AgentKind, Project, Tab, TabKind, TabStatus, WorkspaceKind};
 use deck::protocol::{AgentState, Event, Request};
 use deck::side::{ChangeSection, GitMark};
@@ -58,7 +59,7 @@ impl Backend {
         let mut c = self.client.lock().unwrap();
         match c.as_mut() {
             Some(c) => c.send(req).map_err(err),
-            None => Err("no daemon".into()),
+            None => Err(tr("no daemon", "sin daemon").into()),
         }
     }
 
@@ -141,7 +142,7 @@ fn find_deck() -> Res<PathBuf> {
     dirs.into_iter()
         .map(|d| d.join("deck"))
         .find(|p| p.is_file())
-        .ok_or_else(|| "deck not found: install it (curl …/install.sh | sh) or set DECK_BIN".into())
+        .ok_or_else(|| tr("deck not found: install it (curl …/install.sh | sh) or set DECK_BIN", "no se encuentra deck: instálalo (curl …/install.sh | sh) o define DECK_BIN").into())
 }
 
 // ── JSON for the web view ────────────────────────────────────────────────
@@ -274,7 +275,7 @@ fn start(b: &Backend, id: String, rows: u16, cols: u16) -> Res<()> {
         .flat_map(|p| &p.folders)
         .flat_map(|f| &f.workspaces)
         .find_map(|w| w.tabs.iter().find(|t| t.id == id).map(|t| (w, t)))
-        .ok_or("tab not found")?;
+        .ok_or(tr("tab not found", "pestaña no encontrada"))?;
     let (spec, _) = hooks::spawn_spec(ws, tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
     b.sessions.lock().unwrap().insert(id.clone(), None);
     b.send(&Request::Spawn { id, spec, rows, cols })
@@ -298,7 +299,7 @@ fn new_tab(b: State<Backend>, path: PathBuf, label: String) -> Res<String> {
     let template = config::templates(&cfg, config::detected_templates())
         .into_iter()
         .find(|t| t.label == label)
-        .ok_or("unknown template")?;
+        .ok_or(tr("unknown template", "plantilla desconocida"))?;
     push_tab(&b, &path, &template.label, template.kind, template.launch)
 }
 
@@ -310,7 +311,7 @@ pub(crate) fn push_tab(b: &Backend, path: &std::path::Path, base: &str, kind: Ta
         .flat_map(|p| &mut p.folders)
         .flat_map(|f| &mut f.workspaces)
         .find(|w| w.path.as_path() == path)
-        .ok_or("workspace not found")?;
+        .ok_or(tr("workspace not found", "workspace no encontrado"))?;
     let taken = |n: &str| ws.tabs.iter().any(|t| t.name == n);
     let name = if taken(base) {
         (2..).map(|i| format!("{base}·{i}")).find(|n| !taken(n)).unwrap_or_default()
@@ -366,7 +367,7 @@ fn close_tab(b: State<Backend>, id: String) -> Res<()> {
 fn read_text(path: PathBuf) -> Res<String> {
     let meta = std::fs::metadata(&path).map_err(err)?;
     if meta.len() > 5 * 1024 * 1024 {
-        return Err("el fichero es demasiado grande para la vista previa".into());
+        return Err(tr("the file is too big to preview", "el fichero es demasiado grande para la vista previa").into());
     }
     std::fs::read_to_string(&path).map_err(err)
 }
@@ -378,7 +379,7 @@ fn read_text(path: PathBuf) -> Res<String> {
 fn write_text(path: PathBuf, text: String, base: String) -> Res<()> {
     let now = std::fs::read_to_string(&path).map_err(err)?;
     if now != base {
-        return Err("el fichero cambió fuera de Deck: vuelve a leerlo (↻) antes de guardar".into());
+        return Err(tr("the file changed outside Deck: reload it (↻) before saving", "el fichero cambió fuera de Deck: vuelve a leerlo (↻) antes de guardar").into());
     }
     let tmp = path.with_file_name(format!(".{}.deck-tmp", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
     std::fs::write(&tmp, &text).map_err(err)?;
@@ -414,7 +415,7 @@ fn move_tab(b: State<Backend>, id: String, to: usize) -> Res<()> {
             return b.save(&projects, active);
         }
     }
-    Err("tab not found".into())
+    Err(tr("tab not found", "pestaña no encontrada").into())
 }
 
 /// Remember the tab shown last in a workspace.
@@ -452,7 +453,7 @@ fn open_path(b: State<Backend>, ws: PathBuf, rel: PathBuf, line: Option<u32>) ->
         .flat_map(|p| &mut p.folders)
         .flat_map(|f| &mut f.workspaces)
         .find(|w| w.path == ws)
-        .ok_or("workspace not found")?;
+        .ok_or(tr("workspace not found", "workspace no encontrado"))?;
     let kind = TabKind::Editor { file: rel.clone() };
     if let Some(i) = w.tabs.iter().position(|t| t.kind == kind) {
         w.active_tab = i;
@@ -771,7 +772,7 @@ fn main() {
             projects::folder_rename, projects::folder_remove,
             models::agent_models,
             commands::commands_list, commands::command_add, commands::command_tab,
-            settings::get_settings, settings::set_settings,
+            settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
             integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,
