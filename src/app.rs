@@ -139,6 +139,8 @@ pub enum Overlay {
     Image { rel: PathBuf },
     /// Remove a clean worktree (or forget a missing one).
     ConfirmDeleteWs { repo: PathBuf, path: PathBuf, branch: String, delete_branch: bool, missing: bool },
+    /// Agents, bots and scheduled tasks (`crate::automate`).
+    Auto(Box<crate::automate::Screen>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +277,8 @@ pub struct App {
     pub tick: u64,
     pub quit: Option<QuitKind>,
     pub effects: Vec<Effect>,
+    /// Hand-added agents, bots and scheduled tasks.
+    pub auto: crate::automate::Auto,
     next_id: u64,
 }
 
@@ -317,6 +321,7 @@ impl App {
             tick: 0,
             quit: None,
             effects: Vec::new(),
+            auto: Default::default(),
             next_id,
         };
         app.show_project(project);
@@ -487,7 +492,8 @@ impl App {
                 | Overlay::ConfirmTrash { .. }
                 | Overlay::Image { .. }
                 | Overlay::ConfirmDeleteWs { .. }
-                | Overlay::ConfirmRemoveProject { .. },
+                | Overlay::ConfirmRemoveProject { .. }
+                | Overlay::Auto(_),
                 _,
             ) => Ctx::Dialog,
             (Overlay::None, Mode::Terminal) => Ctx::Terminal { app_cursor, esc_exits: self.esc_exits() },
@@ -752,6 +758,7 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick += 1;
+        self.auto_tick();
         if let Some((_, at)) = &self.flash
             && self.tick.saturating_sub(*at) > FLASH_TICKS
         {
@@ -793,6 +800,7 @@ impl App {
     }
 
     pub fn on_exited(&mut self, id: &str, code: i32) {
+        self.auto_exited(id, code);
         let visible = self.active_tab().is_some_and(|t| t.id == id);
         if visible && self.mode == Mode::Terminal {
             self.mode = Mode::Navigation;
@@ -1050,6 +1058,10 @@ impl App {
                 self.quit = Some(QuitKind::KillAll);
             }
             Action::CancelQuit => self.overlay = Overlay::None,
+            Action::Automation(pane) => self.open_automation(pane),
+            Action::RunBot(id) => {
+                self.run_bot_now(&id);
+            }
         }
     }
 
@@ -1206,6 +1218,7 @@ impl App {
                 _ => self.overlay = Overlay::Relaunch { count },
             },
             Overlay::Help => {}
+            Overlay::Auto(s) => self.auto_key(s, key),
             Overlay::Image { rel } => match key.code {
                 KeyCode::Char(' ') => self.effects.push(Effect::OpenDefault { rel }),
                 KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel }),
@@ -1282,6 +1295,7 @@ impl App {
             label: tr(en, es).into(),
             detail: (*key).into(),
         }));
+        out.extend(self.bot_entries());
         let editor = self.editor.clone();
         out.extend(files.into_iter().map(|f| Entry {
             label: f.to_string_lossy().into_owned(),
@@ -2061,6 +2075,10 @@ const PALETTE_ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("sort projects by name", "ordenar proyectos por nombre", "", Action::SortProjects),
     ("show files", "ver archivos", "f", Action::ShowSide(SideView::Files)),
     ("show git changes", "ver cambios de git", "g", Action::ShowSide(SideView::Changes)),
+    ("show commit history", "ver historial de commits", "H", Action::ShowSide(SideView::History)),
+    ("agents: add or edit agent CLIs", "agentes: añadir o editar CLIs de agentes", "", Action::Automation(crate::automate::Pane::Agents)),
+    ("bots: agent + prompt, run on demand", "bots: agente + prompt, a demanda", "B", Action::Automation(crate::automate::Pane::Bots)),
+    ("automations: scheduled tasks", "automatizaciones: tareas programadas", "A", Action::Automation(crate::automate::Pane::Tasks)),
     ("show or hide right panel", "mostrar u ocultar panel derecho", "b", Action::ToggleSide),
     ("zen mode", "modo zen", "z", Action::ToggleZen),
     ("tab history", "historial de la tab", "PgUp", Action::EnterScroll(ScrollCmd::Lines(0))),

@@ -15,7 +15,7 @@ use crate::dialog::{Busy, CommitForm, Field, NewProjectForm, NewTabForm, NewWork
 use crate::palette::{Kind, Palette};
 use crate::model::{Launch, TabKind};
 
-fn frame<'a>(title: &'a str, color: ratatui::style::Color) -> Block<'a> {
+pub(super) fn frame<'a>(title: &'a str, color: ratatui::style::Color) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::fg(color))
@@ -39,7 +39,7 @@ fn input_line(input: &TextInput, focused: bool, width: u16) -> (Line<'static>, u
 
 /// The part of `value` to show in `room` cells so the cursor (a char index)
 /// is visible, and the cursor's cell column in it.
-fn scroll_view(value: &str, cursor: usize, room: usize) -> (String, usize) {
+pub(super) fn scroll_view(value: &str, cursor: usize, room: usize) -> (String, usize) {
     let chars: Vec<char> = value.chars().collect();
     let cursor = cursor.min(chars.len());
     let w = |c: &char| Span::raw(c.to_string()).width();
@@ -186,7 +186,7 @@ pub fn confirm_close(f: &mut Frame, name: &str) {
     f.render_widget(Paragraph::new(text), inner);
 }
 
-fn set_cursor(f: &mut Frame, inner: Rect, at: Option<(u16, u16)>) {
+pub(super) fn set_cursor(f: &mut Frame, inner: Rect, at: Option<(u16, u16)>) {
     if let Some((x, y)) = at
         && x < inner.width
         && y < inner.height
@@ -401,10 +401,11 @@ fn help_nav() -> Vec<(&'static str, &'static str)> {
         ("C", tr("commit (C-g generates it with AI)", "commit (C-g lo genera con IA)")),
         ("w · X", tr("new · delete workspace", "nuevo · borrar workspace")),
         ("p · a", tr("new project · add folder", "nuevo proyecto · añadir carpeta")),
-        ("f · g · Tab", tr("files · changes · focus", "archivos · cambios · foco")),
+        ("f · g · H · Tab", tr("files · changes · history · focus", "archivos · cambios · historial · foco")),
         ("e", tr("open in the editor", "abrir en el editor")),
         ("b · z", tr("right panel · zen", "panel derecho · zen")),
         ("PgUp", tr("tab history", "historial de la tab")),
+        ("B · A", tr("bots · automations (agents: palette)", "bots · automatizaciones (agentes: paleta)")),
         ("q", tr("quit (detach or kill)", "salir (desacoplar o matar)")),
     ]
 }

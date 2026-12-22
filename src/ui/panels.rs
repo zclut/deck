@@ -438,20 +438,27 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
     let tab_style = |active: bool| {
         if active { theme::bold(theme::ACCENT) } else { theme::dim() }
     };
-    let files = Span::styled(trf!("{} Files", "{} Archivos", icons::files()), tab_style(s.view == SideView::Files));
-    let changes = Span::styled(
-        trf!("{} Changes {}", "{} Cambios {}", icons::changes(), s.changes().len()),
-        tab_style(s.view == SideView::Changes),
-    );
-    // History: just its icon unless shown (the title is narrow).
-    let history = Span::styled(
-        match (s.view == SideView::History, icons::history()) {
-            (true, icon) => format!("{icon} {}", crate::i18n::tr("History", "Historial")).trim_start().to_string(),
-            (false, "") => "Log".to_string(),
-            (false, icon) => icon.to_string(),
-        },
-        tab_style(s.view == SideView::History),
-    );
+    // Each view's name; when they don't all fit (History shown), the
+    // others shrink to their icon (with ASCII icons the names stay).
+    let names = [
+        (SideView::Files, icons::files(), crate::i18n::tr("Files", "Archivos"), String::new()),
+        (SideView::Changes, icons::changes(), crate::i18n::tr("Changes", "Cambios"), format!(" {}", s.changes().len())),
+        (SideView::History, icons::history(), crate::i18n::tr("History", "Historial"), String::new()),
+    ];
+    let label = |compact: bool, (view, icon, name, extra): &(SideView, &str, &str, String)| {
+        let text = if *view != s.view && *view == SideView::History {
+            // Not shown: just its icon (the title is narrow).
+            if icon.is_empty() { "Log".to_string() } else { icon.to_string() }
+        } else if compact && *view != s.view && !icon.is_empty() {
+            format!("{icon}{extra}")
+        } else {
+            format!("{icon} {name}{extra}").trim_start().to_string()
+        };
+        Span::styled(text, tab_style(*view == s.view))
+    };
+    let full: usize = names.iter().map(|n| label(false, n).width() + 3).sum();
+    let compact = full > area.width.saturating_sub(2) as usize;
+    let [files, changes, history] = [0, 1, 2].map(|i| label(compact, &names[i]));
     let (fw, cw, lw) = (files.width() as u16, changes.width() as u16, history.width() as u16);
     let fx = area.x + 2;
     let cx = fx + fw + 3;

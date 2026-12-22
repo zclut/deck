@@ -66,6 +66,10 @@ pub enum Action {
     /// Leave the TUI and stop the daemon with every process.
     KillAll,
     CancelQuit,
+    /// The agents / bots / scheduled tasks screen, on one of its lists.
+    Automation(crate::automate::Pane),
+    /// Run a bot (by id) in a new tab.
+    RunBot(String),
 }
 
 /// What the mapper needs to know about the app to decide.
@@ -278,6 +282,9 @@ fn nav_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Tab => Action::FocusCycle,
         KeyCode::Char('f') => Action::ShowSide(SideView::Files),
         KeyCode::Char('g') => Action::ShowSide(SideView::Changes),
+        KeyCode::Char('H') => Action::ShowSide(SideView::History),
+        KeyCode::Char('B') => Action::Automation(crate::automate::Pane::Bots),
+        KeyCode::Char('A') => Action::Automation(crate::automate::Pane::Tasks),
         KeyCode::Char('b') => Action::ToggleSide,
         KeyCode::Char('z') => Action::ToggleZen,
         KeyCode::Char('q') => Action::Quit,

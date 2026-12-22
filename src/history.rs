@@ -222,6 +222,28 @@ pub fn diff_command(hash: &str, file: &CommitFile) -> String {
     format!("git show --color=always -M --format= {} -- {paths} | ${{DECK_PAGER:-less -R}}", q(hash))
 }
 
+// ── in the app ───────────────────────────────────────────────────────────
+
+impl crate::app::App {
+    /// Enter in the history view: fold/unfold a commit, or open the diff of
+    /// one of its files in a tab (it closes itself, like other diffs).
+    pub(crate) fn history_activate(&mut self) {
+        let Some((c, f)) = self.side.history.activate() else { return };
+        let launch = crate::model::Launch::ShellCommand { line: diff_command(&c.hash, &f), env: vec![] };
+        let base = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+        let kind = crate::model::TabKind::Diff { file: PathBuf::from(format!("{}@{}", f.path, c.short)) };
+        self.open_tab_named(kind, launch, Some(format!("Δ {base} @{}", c.short)));
+    }
+
+    /// The file under the history cursor (and whether that commit deleted it).
+    pub(crate) fn history_selected_path(&self) -> Option<(PathBuf, bool)> {
+        let h = &self.side.history;
+        let HistRow::File(i, f) = h.selected()? else { return None };
+        let file = h.commits[i].files.as_ref()?.as_ref().ok()?.get(f)?;
+        Some((PathBuf::from(&file.path), file.mark == 'D'))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,27 +350,5 @@ mod tests {
         h.files_loaded(&r, &hash, crate::scm::commit_files(&root, &hash).map_err(|e| e.to_string()));
         let f = &h.commits[0].files.as_ref().unwrap().as_ref().unwrap()[0];
         assert_eq!((f.path.as_str(), f.mark, f.added, f.removed), ("a.txt", 'M', Some(1), Some(0)));
-    }
-}
-
-// ── in the app ───────────────────────────────────────────────────────────
-
-impl crate::app::App {
-    /// Enter in the history view: fold/unfold a commit, or open the diff of
-    /// one of its files in a tab (it closes itself, like other diffs).
-    pub(crate) fn history_activate(&mut self) {
-        let Some((c, f)) = self.side.history.activate() else { return };
-        let launch = crate::model::Launch::ShellCommand { line: diff_command(&c.hash, &f), env: vec![] };
-        let base = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
-        let kind = crate::model::TabKind::Diff { file: PathBuf::from(format!("{}@{}", f.path, c.short)) };
-        self.open_tab_named(kind, launch, Some(format!("Δ {base} @{}", c.short)));
-    }
-
-    /// The file under the history cursor (and whether that commit deleted it).
-    pub(crate) fn history_selected_path(&self) -> Option<(PathBuf, bool)> {
-        let h = &self.side.history;
-        let HistRow::File(i, f) = h.selected()? else { return None };
-        let file = h.commits[i].files.as_ref()?.as_ref().ok()?.get(f)?;
-        Some((PathBuf::from(&file.path), file.mark == 'D'))
     }
 }

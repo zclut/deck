@@ -34,6 +34,9 @@ Running several agents at once usually means a dozen terminal tabs, a few worktr
 - ♻️ **Persistent sessions.** Processes live in a daemon, so detaching keeps them running and the scrollback (5000 lines) survives.
 - ⌘ **Command palette** (`Cmd+P` / `Ctrl+P`): files, tabs, workspaces, saved commands and actions, all fuzzy searchable.
 - 📝 **VS Code–style changes panel.** Stage, unstage and discard per file or per section, and write the commit message yourself or have an AI write it.
+- 🕘 **Commit history** (`H`): commits newest first with branches and tags; `⏎` lists a commit's files and opens the diff of any of them.
+- 🧩 **Your own agents.** Add any agent CLI (name, command, arguments, how it takes the prompt) from the palette; installed ones join the new-tab menu.
+- 🤖 **Bots and automations.** A bot is an agent plus a prompt (and model) you run with one key (`B`). Automations (`A`) run a bot or a shell command every N minutes or hours, daily, on weekdays or by cron, with a preview of the next runs and a history of results. Bots and tasks are shared with the desktop app, and only one open deck runs the schedule.
 - 🗂️ **File browser** with Nerd Font icons. Open files in your editor, or move them to the Trash with `Del`.
   - Images, GIFs and videos play right inside the terminal (videos need `ffmpeg`; no sound). Audio and PDFs open in their default app (`Space` for any file).
   - `o` or the **↗ Finder** button shows the file in Finder (the file manager on Linux).
@@ -103,12 +106,13 @@ Press `⏎` to enter a tab and `Esc` to come back. In full-screen programs like 
 | `w` · `X` | New workspace (git worktree) · delete workspace or remove project |
 | `p` · `a` | New project · add a folder to it |
 | `K` `J` · `⇧↑↓` | Move the project up / down |
-| `f` · `g` · `Tab` | Files panel · changes panel · cycle focus |
+| `f` · `g` · `H` · `Tab` | Files panel · changes panel · commit history · cycle focus |
 | `e` · `Del` | Open in editor · move to Trash |
 | `+` `-` `space` · `d` · `S` | Stage · unstage · toggle · discard · stage all |
 | `C` | Commit (`Ctrl+G` generates the message with AI, `m` picks the model) |
 | `b` · `z` | Toggle right panel · zen mode |
 | `PgUp` | Scrollback of the tab |
+| `B` · `A` | Bots · automations (scheduled tasks); agent CLIs from the palette |
 | `Ctrl+Tab` · `⌥← →` · `Ctrl+a 1-9` | Switch tabs from inside a tab |
 | `q` | Quit: detach (keep processes) or kill everything |
 | `?` | Help |

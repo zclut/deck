@@ -1,5 +1,6 @@
 //! Drawing. Reads `App`, never mutates it.
 
+mod automation;
 mod dialogs;
 mod history;
 pub mod icons;
@@ -123,6 +124,7 @@ pub fn draw(f: &mut Frame, app: &App, terms: &Terminals) -> Hits {
         Overlay::ConfirmDeleteWs { path, branch, delete_branch, missing, .. } => {
             dialogs::confirm_delete_ws(f, path, branch, *delete_branch, *missing)
         }
+        Overlay::Auto(s) => automation::draw(f, app, s),
     }
     hits
 }
@@ -294,8 +296,9 @@ fn pill(label: &str, color: Color) -> Vec<Span<'static>> {
 }
 
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
-    match app.overlay {
+    match &app.overlay {
         Overlay::None => {}
+        Overlay::Auto(s) => return automation::hints(s),
         Overlay::Quit { .. } => {
             return vec![("d", tr("detach", "desacoplar")), ("k", tr("kill all", "matar todo")), ("Esc", tr("cancel", "cancelar"))];
         }
@@ -397,6 +400,16 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("⌥←→ · C-Tab", "tabs"),
             ("C-a C-a", tr("send C-a", "enviar C-a")),
         ],
+        (Mode::Navigation, Focus::Side) if app.side.view == crate::side::SideView::History => vec![
+            ("↑↓", tr("move", "mover")),
+            ("⏎", tr("files / diff", "archivos / diff")),
+            ("←", tr("fold", "plegar")),
+            ("H", tr("reload", "recargar")),
+            ("f", tr("files", "archivos")),
+            ("g", tr("changes", "cambios")),
+            ("Tab", tr("tree", "árbol")),
+            ("b", tr("hide", "ocultar")),
+        ],
         (Mode::Navigation, Focus::Side) => vec![
             ("↑↓", tr("move", "mover")),
             ("⏎", tr("open", "abrir")),
@@ -406,6 +419,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("m", tr("model", "modelo")),
             ("f", tr("files", "archivos")),
             ("g", tr("changes", "cambios")),
+            ("H", tr("history", "historial")),
             ("Tab", tr("tree", "árbol")),
             ("b", tr("hide", "ocultar")),
         ],
@@ -707,5 +721,70 @@ mod tests {
             t.status = crate::model::TabStatus::Running;
         }
         assert_eq!(cards(&app), before + 1, "{}", render(&app, 140, 30));
+    }
+
+    #[test]
+    fn history_view_draws_commits_and_files() {
+        use crate::app::Target;
+        use serde_json::json;
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        app.on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE), false);
+        let root = app.side.root.clone().unwrap();
+        let (rows, _) = frame(&app, 130, 30);
+        assert!(rows.iter().any(|r| r.contains("reading history")), "{}", rows.join("\n"));
+        let (root2, skip) = app.side.history.want(&root).unwrap();
+        let page = json!([
+            {"hash": "a".repeat(40), "short": "aaaaaaa", "subject": "fix the cart", "author": "ana", "date": "2 hours ago", "refs": ["HEAD -> main", "tag: v1"]},
+            {"hash": "b".repeat(40), "short": "bbbbbbb", "subject": "first", "author": "luis", "date": "3 days ago", "refs": []}
+        ]);
+        app.side.history.loaded(&root2, skip, Ok(page));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false);
+        let hash = "a".repeat(40);
+        app.side.history.files_loaded(&root, &hash, Ok(json!([{"path": "src/cart.rs", "orig": null, "mark": "M", "added": 4, "removed": 2}])));
+        let (rows, hits) = frame(&app, 130, 30);
+        let all = rows.join("\n");
+        for needle in ["History", "fix the cart", "main v1 aaaaaaa · ana", "M cart.rs", "+4 −2", "first"] {
+            assert!(all.contains(needle), "{needle:?} missing in\n{all}");
+        }
+        let y = rows.iter().position(|r| r.contains("cart.rs")).unwrap() as u16;
+        assert_eq!(hits.at(col_of(&rows[y as usize], "cart.rs"), y), Some(Target::SideEntry(1)));
+        // Enter on the file opens that commit's diff in a tab.
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), false);
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false);
+        let t = app.active_tab().unwrap();
+        assert_eq!(t.name, "Δ cart.rs @aaaaaaa");
+        assert!(matches!(&t.kind, crate::model::TabKind::Diff { .. }));
+        assert!(matches!(&t.launch, crate::model::Launch::ShellCommand { line, .. } if line.starts_with("git show")));
+    }
+
+    #[test]
+    fn automation_screen_renders_each_view() {
+        let d = crate::testutil::TempDir::new();
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        app.auto.dir = Some(d.0.clone());
+        crate::automation::save_bot(&d.0, crate::automation::Bot { name: "Revisor".into(), agent: "claude".into(), prompt: "Revisa".into(), ..Default::default() }).unwrap();
+        let k = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE), false);
+        k(&mut app, KeyCode::Char('A'));
+        let all = render(&app, 120, 34);
+        assert!(all.contains("3 Automations (0)") && all.contains("No tasks yet"), "{all}");
+        k(&mut app, KeyCode::Char('n'));
+        let all = render(&app, 120, 34);
+        for needle in ["New task", "Runs", "a bot", "Revisor", "every day at", "09:00", "next:"] {
+            assert!(all.contains(needle), "{needle:?} missing in\n{all}");
+        }
+        k(&mut app, KeyCode::Esc);
+        k(&mut app, KeyCode::Char('2'));
+        let all = render(&app, 120, 34);
+        assert!(all.contains("Revisor") && all.contains("in view"), "{all}");
+        k(&mut app, KeyCode::Enter);
+        let all = render(&app, 120, 34);
+        assert!(all.contains("Edit bot") && all.contains("Prompt"), "{all}");
+        k(&mut app, KeyCode::Esc);
+        k(&mut app, KeyCode::Char('1'));
+        let all = render(&app, 120, 34);
+        assert!(all.contains("Claude Code") && all.contains("Gemini"), "{all}");
+        for (w, h) in [(10, 3), (40, 10), (80, 24)] {
+            let _ = render(&app, w, h);
+        }
     }
 }

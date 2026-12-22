@@ -6,6 +6,8 @@ pub mod i18n;
 pub mod agents;
 pub mod app;
 pub mod automation;
+pub mod automate;
+pub mod autoform;
 pub mod client;
 pub mod config;
 pub mod cron;
