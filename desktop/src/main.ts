@@ -344,10 +344,14 @@ function dragTab(tab: HTMLElement, id: string) {
       const max = rects[rects.length - 1].right - rects[from].right;
       const dx = Math.max(min, Math.min(max, ev.clientX - x0));
       tab.style.transform = `translateX(${dx}px)`;
-      const mid = rects[from].left + rects[from].width / 2 + dx;
+      // A neighbour swaps once the dragged tab's leading edge passes its
+      // middle (the middle alone never passes the last tab's at the end).
+      const left = rects[from].left + dx;
+      const right = rects[from].right + dx;
       dest = 0;
       rects.forEach((r, i) => {
-        if (i !== from && r.left + r.width / 2 < mid) dest++;
+        const c = r.left + r.width / 2;
+        if ((i < from && c < left) || (i > from && c < right)) dest++;
       });
       list.forEach((t, i) => {
         if (t === tab) return;
