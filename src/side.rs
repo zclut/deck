@@ -103,6 +103,10 @@ impl SidePanel {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         match self.view {
             SideView::Files => self.files.len(),

@@ -9,12 +9,33 @@ use anyhow::Result;
 use serde_json::Value;
 
 use crate::git::shell_quote;
-use crate::model::{AgentKind, Launch, Tab, TabKind};
-use crate::protocol::{AgentState, Request};
+use crate::model::{AgentKind, Launch, Tab, TabKind, Workspace};
+use crate::protocol::{AgentState, Request, SpawnSpec};
 
 /// Environment of every tab: which tab it is and where the daemon listens.
 pub const TAB_ENV: &str = "DECK_TAB";
 pub const SOCKET_ENV: &str = "DECK_SOCKET";
+
+/// Process for a tab, started in its workspace (or here, if the workspace
+/// path does not exist). Also says whether it resumes a conversation.
+pub fn spawn_spec(ws: &Workspace, tab: &Tab, socket: &Path, claude_settings: Option<&Path>, deck: &Path) -> (SpawnSpec, bool) {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let ws_path = crate::state::expand_home(&ws.path);
+    let cwd = if ws_path.is_dir() {
+        ws_path
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    };
+    let (before, after, resumed) = agent_args(tab, claude_settings, deck);
+    let (command, args, mut env) = match tab.launch.clone() {
+        Launch::Shell => (shell, vec!["-l".into()], vec![]),
+        Launch::Program { command, args } => (command, before.into_iter().chain(args).chain(after).collect(), vec![]),
+        Launch::ShellCommand { line, env } => (shell, vec!["-lc".into(), line], env),
+    };
+    env.push((TAB_ENV.into(), tab.id.clone()));
+    env.push((SOCKET_ENV.into(), socket.to_string_lossy().into_owned()));
+    (SpawnSpec { command, args, cwd, env }, resumed)
+}
 
 /// File deck writes for `claude --settings`.
 pub const CLAUDE_SETTINGS: &str = "claude-hooks.json";

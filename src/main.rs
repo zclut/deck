@@ -1,35 +1,5 @@
-#[macro_use]
-mod i18n;
-mod agents;
-mod app;
-mod client;
-mod config;
-mod daemon;
-mod dialog;
-#[cfg(test)]
-mod fake;
-mod git;
-mod hooks;
-mod vimrc;
-mod input;
-// Model variants for later milestones (agents, git status) are not built yet.
-#[allow(dead_code)]
-mod model;
-mod mouse;
-mod palette;
-mod protocol;
-mod state;
-mod side;
-mod scm;
-mod term;
-mod trash;
-#[cfg(test)]
-mod testutil;
-#[cfg(test)]
-mod shots;
-mod ui;
-mod usage;
-mod files;
+use deck::{agents, app, client, config, daemon, files, git, hooks, i18n, input, model, mouse, protocol, scm, side, state, term, trash, ui, usage, vimrc, trf};
+use deck::base64;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,7 +20,6 @@ use ratatui::layout::Rect;
 use app::{App, Effect, Hits, MouseAct, QuitKind, Target};
 use input::ScrollCmd;
 use config::Config;
-use model::Launch;
 use client::Client;
 use protocol::{Event as DEvent, Request, SpawnSpec};
 use term::Terminals;
@@ -248,23 +217,6 @@ fn copy_to_clipboard(text: &str) -> bool {
     }
     let mut out = std::io::stdout();
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes())).and_then(|_| out.flush()).is_ok()
-}
-
-fn base64(data: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// How often plan usage is read again.
@@ -1040,22 +992,7 @@ struct Launcher<'a> {
 
 fn spawn_spec(app: &App, id: &str, l: &Launcher) -> Option<(SpawnSpec, bool)> {
     let (ws, tab) = app.find_tab(id)?;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let ws_path = state::expand_home(&ws.path);
-    let cwd = if ws_path.is_dir() {
-        ws_path
-    } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
-    };
-    let (before, after, resumed) = hooks::agent_args(tab, l.claude_settings, l.deck);
-    let (command, args, mut env) = match tab.launch.clone() {
-        Launch::Shell => (shell, vec!["-l".into()], vec![]),
-        Launch::Program { command, args } => (command, before.into_iter().chain(args).chain(after).collect(), vec![]),
-        Launch::ShellCommand { line, env } => (shell, vec!["-lc".into(), line], env),
-    };
-    env.push((hooks::TAB_ENV.into(), id.into()));
-    env.push((hooks::SOCKET_ENV.into(), l.socket.to_string_lossy().into_owned()));
-    Some((SpawnSpec { command, args, cwd, env }, resumed))
+    Some(hooks::spawn_spec(ws, tab, l.socket, l.claude_settings, l.deck))
 }
 
 /// `deck keys`: show the raw bytes the terminal sends for each key, with the
@@ -1091,16 +1028,4 @@ fn keys_debug() -> Result<()> {
     }
     ratatui::crossterm::terminal::disable_raw_mode()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod clipboard_tests {
-    #[test]
-    fn base64_matches_the_standard() {
-        assert_eq!(super::base64(b""), "");
-        assert_eq!(super::base64(b"f"), "Zg==");
-        assert_eq!(super::base64(b"fo"), "Zm8=");
-        assert_eq!(super::base64(b"foo"), "Zm9v");
-        assert_eq!(super::base64("hola ñ".as_bytes()), "aG9sYSDDsQ==");
-    }
 }

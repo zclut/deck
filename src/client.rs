@@ -29,10 +29,22 @@ impl Client {
         wrap: fn(Event) -> E,
         on_gone: E,
     ) -> Result<Client> {
+        Self::connect_or_start_with(socket, &std::env::current_exe()?, tx, wrap, on_gone)
+    }
+
+    /// Like `connect_or_start`, starting the daemon from the `deck` binary
+    /// at `deck` (the desktop app is not that binary itself).
+    pub fn connect_or_start_with<E: Send + 'static>(
+        socket: &Path,
+        deck: &Path,
+        tx: Sender<E>,
+        wrap: fn(Event) -> E,
+        on_gone: E,
+    ) -> Result<Client> {
         let stream = match UnixStream::connect(socket) {
             Ok(s) => s,
             Err(_) => {
-                start_daemon(socket)?;
+                start_daemon(socket, deck)?;
                 wait_for(socket)?
             }
         };
@@ -70,8 +82,7 @@ impl Client {
 
 /// Launch `deck daemon` in its own session, detached from this terminal, so
 /// closing Ghostty does not take it down. Its stderr goes to `<socket>.log`.
-fn start_daemon(socket: &Path) -> Result<()> {
-    let exe = std::env::current_exe()?;
+fn start_daemon(socket: &Path, exe: &Path) -> Result<()> {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

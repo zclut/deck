@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let p = std::env::temp_dir()
