@@ -185,23 +185,23 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(right)).right_aligned(), area);
 }
 
-/// Claude and Codex plan usage: `✻ 5h 23% ↻2h50m  7d 4%`. The details go
+/// Claude and Codex plan usage: `Claude 5h 23% ↻2h50m  7d 4%`. The details go
 /// first when it doesn't fit in `room` cells: other resets, then other
 /// windows, then whole providers.
 fn usage_spans(list: &[crate::usage::Usage], now: i64, room: usize) -> Vec<Span<'static>> {
-    use crate::model::{AgentKind, TabKind};
     use crate::usage::{Provider, until};
     for detail in (0..3).rev() {
         let mut out: Vec<Span<'static>> = Vec::new();
         for u in list {
-            let (icon, color) = icons::tab(&TabKind::Agent(match u.provider {
-                Provider::Claude => AgentKind::Claude,
-                Provider::Codex => AgentKind::Codex,
-            }));
+            // Names, not icons: the Codex glyph is a plain box in many fonts.
+            let (name, color) = match u.provider {
+                Provider::Claude => ("Claude", theme::CLAUDE),
+                Provider::Codex => ("Codex", theme::INFO),
+            };
             if !out.is_empty() {
                 out.push(Span::raw("   "));
             }
-            out.push(Span::styled(format!("{icon} "), theme::fg(color)));
+            out.push(Span::styled(format!("{name} "), theme::bold(color)));
             if let Some(e) = &u.error {
                 out.push(Span::styled(e.clone(), theme::dim()));
                 continue;
@@ -642,14 +642,12 @@ mod tests {
             Usage { provider: Provider::Claude, windows: vec![w("5h", 23.0, 2 * 3600 + 50 * 60), w("7d", 4.0, 6 * 86400)], error: None },
             Usage { provider: Provider::Codex, windows: vec![w("30d", 92.0, 86400)], error: None },
         ];
-        // The codex icon depends on the icon set: compare without it.
-        let codex = icons::tab(&crate::model::TabKind::Agent(crate::model::AgentKind::Codex)).0;
-        let text = |room| usage_spans(&app.usage, now, room).iter().map(|s| s.content.to_string()).collect::<String>().replace(codex, "@");
+        let text = |room| usage_spans(&app.usage, now, room).iter().map(|s| s.content.to_string()).collect::<String>();
         let width = |room| usage_spans(&app.usage, now, room).iter().map(Span::width).sum::<usize>();
-        assert_eq!(text(200), "✻ 5h 23% ↻2h50m  7d 4% ↻6d0h   @ 30d 92% ↻1d0h");
+        assert_eq!(text(200), "Claude 5h 23% ↻2h50m  7d 4% ↻6d0h   Codex 30d 92% ↻1d0h");
         let all = width(200);
-        assert_eq!(text(all - 1), "✻ 5h 23% ↻2h50m  7d 4%   @ 30d 92% ↻1d0h");
-        assert_eq!(text(all - 7), "✻ 5h 23% ↻2h50m   @ 30d 92% ↻1d0h");
+        assert_eq!(text(all - 1), "Claude 5h 23% ↻2h50m  7d 4%   Codex 30d 92% ↻1d0h");
+        assert_eq!(text(all - 7), "Claude 5h 23% ↻2h50m   Codex 30d 92% ↻1d0h");
         assert_eq!(text(10), "");
         // A window whose reset time passed shows as fresh.
         assert_eq!(usage_spans(&app.usage, now + 3 * 3600, 200)[2].content, "0%");
