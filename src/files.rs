@@ -1,5 +1,5 @@
 //! The files panel's dealings with the desktop: show a file in Finder (or
-//! the Linux file manager), Quick Look, images drawn in the terminal, and
+//! the Linux file manager), the default app, images drawn in the terminal, and
 //! copying files in (pasted or dropped paths).
 
 use std::io::Write;
@@ -15,7 +15,7 @@ pub enum Media {
     Image,
     /// Played inside deck, frame by frame (frames from ffmpeg).
     Video,
-    /// Audio, PDF: Quick Look (or the default app on Linux).
+    /// Audio, PDF: the default app.
     Preview,
     /// Text: the editor.
     Text,
@@ -48,13 +48,11 @@ pub fn reveal(path: &Path) -> Result<()> {
     }
 }
 
-/// Quick Look on macOS (plays videos too); the default app on Linux.
-pub fn quick_look(path: &Path) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        launch(Command::new("qlmanage").arg("-p").arg(path)).context("qlmanage")
-    } else {
-        launch(Command::new("xdg-open").arg(path)).context("xdg-open")
-    }
+/// Open `path` in its default app. (Not `qlmanage -p`: Apple's Quick
+/// Look debugging tool crashes on recent macOS.)
+pub fn open_default(path: &Path) -> Result<()> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    launch(Command::new(opener).arg(path)).context(opener)
 }
 
 /// Paths in pasted text: what Ghostty sends when files are dropped on it

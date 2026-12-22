@@ -186,8 +186,8 @@ pub enum Effect {
     Trash { rel: PathBuf },
     /// Show `rel` (in the active workspace; empty: its root) in Finder.
     Reveal { rel: PathBuf },
-    /// Quick Look `rel` (videos, audio, PDFs…).
-    QuickLook { rel: PathBuf },
+    /// Open `rel` in its default app (audio, PDFs…).
+    OpenDefault { rel: PathBuf },
     /// Put the path of `rel` on the clipboard, to paste it as a file.
     CopyPath { rel: PathBuf },
     /// Copy files (absolute paths) into the folder `dest` of the active
@@ -935,7 +935,7 @@ impl App {
             Action::Discard => self.change_op(None, FileAct::Discard),
             Action::StageToggle if self.focus == Focus::Side && self.side.view == SideView::Files => {
                 if let Some(e) = self.side.selected_file() {
-                    self.effects.push(Effect::QuickLook { rel: e.rel.clone() });
+                    self.effects.push(Effect::OpenDefault { rel: e.rel.clone() });
                 }
             }
             Action::Reveal => {
@@ -1202,7 +1202,7 @@ impl App {
             },
             Overlay::Help => {}
             Overlay::Image { rel } => match key.code {
-                KeyCode::Char(' ') => self.effects.push(Effect::QuickLook { rel }),
+                KeyCode::Char(' ') => self.effects.push(Effect::OpenDefault { rel }),
                 KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel }),
                 KeyCode::Char('e') => {
                     let launch = self.editor_launch(&rel);
@@ -1870,12 +1870,12 @@ impl App {
 
     /// Path (relative to the workspace) under the right panel's cursor.
     /// Enter on a file: images, GIFs and videos are shown here, audio and
-    /// PDFs in Quick Look, the rest in the editor.
+    /// PDFs in their default app, the rest in the editor.
     fn open_selected_file(&mut self) {
         let Some(rel) = self.side.selected_file().filter(|e| !e.is_dir).map(|e| e.rel.clone()) else { return };
         match crate::files::media(&rel) {
             crate::files::Media::Image | crate::files::Media::Video => self.overlay = Overlay::Image { rel },
-            crate::files::Media::Preview => self.effects.push(Effect::QuickLook { rel }),
+            crate::files::Media::Preview => self.effects.push(Effect::OpenDefault { rel }),
             crate::files::Media::Text => self.edit_selected(),
         }
     }
@@ -2378,13 +2378,13 @@ mod tests {
         assert_eq!(a.overlay, Overlay::Image { rel: "docs/shot.png".into() });
         key(&mut a, KeyCode::Esc);
         assert_eq!(a.overlay, Overlay::None);
-        // Videos play inside too; Space Quick Looks anything.
+        // Videos play inside too; Space opens anything in its default app.
         a.side.files_cursor = 2;
         key(&mut a, KeyCode::Enter);
         assert_eq!(a.overlay, Overlay::Image { rel: "docs/demo.mov".into() });
         key(&mut a, KeyCode::Esc);
         key(&mut a, KeyCode::Char(' '));
-        assert_eq!(a.effects.pop(), Some(Effect::QuickLook { rel: "docs/demo.mov".into() }));
+        assert_eq!(a.effects.pop(), Some(Effect::OpenDefault { rel: "docs/demo.mov".into() }));
         // o: Finder, with the file selected.
         key(&mut a, KeyCode::Char('o'));
         assert_eq!(a.effects.pop(), Some(Effect::Reveal { rel: "docs/demo.mov".into() }));

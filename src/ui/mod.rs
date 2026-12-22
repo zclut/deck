@@ -303,7 +303,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         Overlay::Image { .. } => {
             return vec![
                 ("Esc", tr("close", "cerrar")),
-                ("␣", "Quick Look"),
+                ("␣", tr("open in its app", "abrir en su app")),
                 ("o", "Finder"),
                 ("e", tr("edit", "editar")),
             ];

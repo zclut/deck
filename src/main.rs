@@ -820,9 +820,9 @@ impl Ui {
                         self.app.say(format!("{e:#}"));
                     }
                 }
-                Effect::QuickLook { rel } => {
+                Effect::OpenDefault { rel } => {
                     let path = state::expand_home(&self.app.active_ws().path).join(rel);
-                    if let Err(e) = files::quick_look(&path) {
+                    if let Err(e) = files::open_default(&path) {
                         self.app.say(format!("{e:#}"));
                     }
                 }

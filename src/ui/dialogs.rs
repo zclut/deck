@@ -391,7 +391,7 @@ fn help_nav() -> Vec<(&'static str, &'static str)> {
         ("⏎ · ← →", tr("on a project: fold / open", "en un proyecto: plegar / abrir")),
         ("X · ×", tr("on a project: remove it from deck", "en un proyecto: quitarlo de deck")),
         ("K J · ⇧↑↓", tr("move the project up / down", "subir / bajar el proyecto")),
-        ("o · ␣", tr("show in Finder · Quick Look", "mostrar en Finder · Quick Look")),
+        ("o · ␣", tr("show in Finder · open in its app", "mostrar en Finder · abrir en su app")),
         (tr("⌘C ⌘V · drop", "⌘C ⌘V · soltar"), tr("copy / paste files in Files", "copiar / pegar archivos en Archivos")),
         ("←→ h l · 1-9", "tab"),
         ("⌥←→ · C-Tab · C-a 1-9", tr("tab, also from inside one", "tab, también dentro de una")),

@@ -35,7 +35,7 @@ Running several agents at once usually means a dozen terminal tabs, a few worktr
 - ⌘ **Command palette** (`Cmd+P` / `Ctrl+P`): files, tabs, workspaces, saved commands and actions, all fuzzy searchable.
 - 📝 **VS Code–style changes panel.** Stage, unstage and discard per file or per section, and write the commit message yourself or have an AI write it.
 - 🗂️ **File browser** with Nerd Font icons. Open files in your editor, or move them to the Trash with `Del`.
-  - Images, GIFs and videos play right inside the terminal (videos need `ffmpeg`; no sound). Audio and PDFs open in Quick Look (`Space` for any file).
+  - Images, GIFs and videos play right inside the terminal (videos need `ffmpeg`; no sound). Audio and PDFs open in their default app (`Space` for any file).
   - `o` or the **↗ Finder** button shows the file in Finder (the file manager on Linux).
   - Drop files on the window, or `⌘C` one and `⌘V`, to copy them into the selected folder.
 - 💾 **Saved commands** (`c`), globally or per repo with `.deck.toml`.
