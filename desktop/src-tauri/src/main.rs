@@ -19,6 +19,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod automation;
+mod cron;
+mod integrations;
+
 /// What the backend keeps between commands.
 struct Backend {
     client: Mutex<Option<Client>>,
@@ -610,6 +614,7 @@ fn forward(app: &AppHandle, b: &Backend, ev: Event) {
         Event::Output { id, data } => app.emit("output", json!({ "id": id, "data": base64(&data) })),
         Event::Exited { id, code } => {
             b.sessions.lock().unwrap().insert(id.clone(), Some(code));
+            automation::exited(app, &id, code);
             app.emit("exited", json!({ "id": id, "code": code }))
         }
         Event::Error { msg } => app.emit("daemon-error", msg),
@@ -676,16 +681,22 @@ fn main() {
     };
     tauri::Builder::default()
         .manage(backend)
+        .manage(automation::Automation::default())
         .setup(|app| {
             app.set_menu(menu(app.handle())?)?;
             if let Err(e) = connect(app.handle()) {
                 eprintln!("deck: {e}");
             }
+            automation::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
-            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect
+            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
+            integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,
+            automation::bot_run, automation::schedules_list, automation::schedule_save, automation::schedule_delete,
+            automation::schedule_toggle, automation::schedule_run, automation::schedule_preview
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deck");

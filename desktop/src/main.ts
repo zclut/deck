@@ -7,6 +7,11 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import "./automation.css";
+import { setCtx } from "./ext";
+import { coversTemplate, iconForKind, loadIntegrations, menuEntries, openAgentsEditor } from "./integrations";
+import { initBots, renderBots } from "./bots";
+import { initTasks, renderTasks } from "./tasks";
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -148,6 +153,8 @@ function agentOf(t: TabInfo): AgentState | null {
 }
 
 function icon(kind: string): HTMLElement {
+  const custom = iconForKind(kind);
+  if (custom) return custom;
   if (kind === "claude") return el("span", "ico claude", "✻");
   if (kind === "codex") return el("span", "ico codex", "✻");
   if (kind === "gemini") return el("span", "ico", "✦");
@@ -387,24 +394,41 @@ async function closeTab(id: string) {
 function templateMenu(anchor: HTMLElement) {
   const m = $("menu");
   m.replaceChildren();
-  tree.templates.forEach((t, i) => {
+  // Detected templates, except the agents set up by hand (those replace them).
+  const entries = [
+    ...tree.templates
+      .filter((t) => t.kind === "shell" || !coversTemplate(t.label))
+      .map((t) => ({ icon: icon(t.kind), label: t.label, sub: "", go: () => newTab(t.label) })),
+    ...menuEntries(),
+  ];
+  entries.forEach((t, i) => {
     const it = el("div", "item");
-    it.append(icon(t.kind), el("span", "", t.label), el("span", "k", String(i + 1)));
+    it.append(t.icon, el("span", "", t.label));
+    if (t.sub) it.append(el("span", "sub", t.sub));
+    if (i < 9) it.append(el("span", "k", String(i + 1)));
     it.onclick = () => {
       m.hidden = true;
-      newTab(t.label);
+      t.go();
     };
     m.append(it);
   });
+  m.append(el("div", "sep"));
+  const cfg = el("div", "item");
+  cfg.append(el("span", "ico muted", "⚙"), el("span", "", "Configurar agentes…"));
+  cfg.onclick = () => {
+    m.hidden = true;
+    openAgentsEditor();
+  };
+  m.append(cfg);
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.min(r.left, window.innerWidth - 200)}px`;
   m.style.top = `${r.bottom + 4}px`;
   m.hidden = false;
   const keys = (e: KeyboardEvent) => {
     const n = Number(e.key);
-    if (n >= 1 && n <= tree.templates.length) {
+    if (n >= 1 && n <= Math.min(9, entries.length)) {
       m.hidden = true;
-      newTab(tree.templates[n - 1].label);
+      entries[n - 1].go();
     } else if (e.key !== "Escape") return;
     m.hidden = true;
     e.preventDefault();
@@ -985,15 +1009,17 @@ $("quick-wrap").onmousedown = (e) => {
   if (e.target === $("quick-wrap")) closeQuick();
 };
 
-type SideView = "explorer" | "search" | "changes";
+type SideView = "explorer" | "search" | "changes" | "bots" | "tasks";
 function sideView(v: SideView) {
   if ($("ws-view").classList.contains("no-side")) toggleSide();
-  for (const k of ["explorer", "search", "changes"] as SideView[]) {
+  for (const k of ["explorer", "search", "changes", "bots", "tasks"] as SideView[]) {
     $("side-" + k).classList.toggle("on", k === v);
     $(k + "-pane").hidden = k !== v;
   }
   localStorage.setItem("sideView", v);
   if (v === "explorer") loadFiles();
+  if (v === "bots") renderBots();
+  if (v === "tasks") renderTasks();
   if (v === "search") {
     const input = $("search-input") as HTMLInputElement;
     input.focus();
@@ -1003,6 +1029,28 @@ function sideView(v: SideView) {
 $("side-explorer").onclick = () => sideView("explorer");
 $("side-search").onclick = () => sideView("search");
 $("side-changes").onclick = () => sideView("changes");
+$("side-bots").onclick = () => sideView("bots");
+$("side-tasks").onclick = () => sideView("tasks");
+
+// Agents set up by hand, bots and scheduled tasks (integrations.ts, bots.ts, tasks.ts).
+setCtx({
+  workspaces: () => allWs().map(({ f, w }) => ({ path: w.path, label: `${f.name} · ${w.branch}` })),
+  activeWs: () => activeWs,
+  termSize: () => {
+    const t = activeTab ? terms.get(activeTab) : undefined;
+    return t?.opened ? t.size() : { rows: 40, cols: 120 };
+  },
+  focusTab: async (ws, id) => {
+    await reload();
+    if (ws !== activeWs) selectWs(ws);
+    showTab(id);
+  },
+  toast,
+  confirm: confirmBox,
+});
+loadIntegrations().then(() => renderTabs());
+initBots($("bots-pane"));
+initTasks($("tasks-pane"));
 
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
