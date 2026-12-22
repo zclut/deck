@@ -171,7 +171,7 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 #side-grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
 #side-grip:hover, #side-grip.drag { background: var(--accent); opacity: .5; }
 /* activity bar: the right panel's views as icons */
-#activity { flex: none; height: 38px; display: flex; align-items: center; gap: 2px; padding: 0 8px;
+#activity { flex: none; height: 38px; display: flex; align-items: center; justify-content: center; gap: 2px; padding: 0 8px;
   border-bottom: 1px solid var(--line); }
 .act { position: relative; width: 34px; height: 30px; padding: 0; display: grid; place-items: center; color: var(--text-3); border-radius: 6px; }
 .act svg { width: 19px; height: 19px; }
