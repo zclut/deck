@@ -164,6 +164,12 @@ pub fn sidebar(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
     for (pi, project) in app.projects.iter().enumerate() {
         let list = project.workspaces(pi);
         let here = cursor == Row::Project(pi);
+        // A blank line between projects.
+        if pi > 0 {
+            targets.resize(lines.len(), None);
+            targets.push(None);
+            lines.push(Line::raw(""));
+        }
         if here {
             selected_line = lines.len();
         }
