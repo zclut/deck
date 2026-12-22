@@ -365,7 +365,7 @@ pub fn key_to_bytes(key: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
         _ => return None,
     };
     // Alt as meta prefix for plain characters and the simple keys.
-    if alt && matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace) {
+    if alt && matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace | KeyCode::Tab | KeyCode::BackTab) {
         out.insert(0, 0x1b);
     }
     Some(out)
@@ -426,6 +426,8 @@ mod tests {
         let alt3 = m.handle(TERM, ev(KeyCode::Char('3'), KeyModifiers::ALT));
         assert!(matches!(alt3, Some(Action::SendToPty(_))), "Option+3 is '#' on a Spanish keyboard: the program's");
         assert_eq!(m.handle(TERM, k(KeyCode::Tab)), Some(Action::SendToPty(vec![b'\t'])), "plain Tab is the shell's");
+        let opt_tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT);
+        assert_eq!(m.handle(TERM, opt_tab), Some(Action::SendToPty(b"\x1b\t".to_vec())), "Option+Tab too");
         m.handle(TERM, ctrl('a'));
         assert_eq!(m.handle(TERM, k(KeyCode::Char('2'))), Some(Action::GoTab(1)));
         m.handle(TERM, ctrl('a'));
@@ -565,6 +567,9 @@ mod tests {
         assert_eq!(key_to_bytes(&ctrl('['), false), Some(vec![0x1b]));
         assert_eq!(key_to_bytes(&k(KeyCode::Backspace), false), Some(vec![0x7f]));
         assert_eq!(key_to_bytes(&k(KeyCode::BackTab), false), Some(b"\x1b[Z".to_vec()));
+        // Option+Tab: `bindkey '^[^I'` in zsh.
+        assert_eq!(key_to_bytes(&KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT), false), Some(b"\x1b\t".to_vec()));
+        assert_eq!(key_to_bytes(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::ALT | KeyModifiers::SHIFT), false), Some(b"\x1b\x1b[Z".to_vec()));
         assert_eq!(key_to_bytes(&k(KeyCode::F(1)), false), Some(b"\x1bOP".to_vec()));
         assert_eq!(key_to_bytes(&k(KeyCode::F(5)), false), Some(b"\x1b[15~".to_vec()));
         assert_eq!(key_to_bytes(&k(KeyCode::Delete), false), Some(b"\x1b[3~".to_vec()));
