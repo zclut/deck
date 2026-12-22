@@ -102,7 +102,13 @@ jobs:
         run: |
           mkdir -p dist
           dmg=$(ls desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
-          lipo -info "desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Deck.app/Contents/MacOS/deck-cli"
+          # Tauri deletes Deck.app once it is in the .dmg: check the one inside.
+          mnt=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg"
+          for bin in deck-desktop deck-cli; do
+            lipo "$mnt/Deck.app/Contents/MacOS/$bin" -verify_arch arm64 x86_64
+          done
+          hdiutil detach "$mnt"
           cp "$dmg" dist/Deck-macos-universal.dmg
           (cd dist && shasum -a 256 Deck-macos-universal.dmg > Deck-macos-universal.dmg.sha256)
       - uses: actions/upload-artifact@v5
