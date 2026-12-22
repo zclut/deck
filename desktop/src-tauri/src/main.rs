@@ -1,0 +1,560 @@
+//! Deck as a desktop app. The window is one more client of `deck daemon`:
+//! the same sessions, projects (`state.toml`) and agent hooks as the TUI.
+//! The backend speaks the daemon protocol and git; the web view draws.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::thread;
+
+use deck::client::Client;
+use deck::model::{Activity, AgentKind, Project, Tab, TabKind, TabStatus, WorkspaceKind};
+use deck::protocol::{AgentState, Event, Request};
+use deck::side::{ChangeSection, GitMark};
+use deck::{base64, config, files, git, hooks, scm, state, usage};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// What the backend keeps between commands.
+struct Backend {
+    client: Mutex<Option<Client>>,
+    socket: PathBuf,
+    deck: PathBuf,
+    config_dir: PathBuf,
+    claude_settings: Option<PathBuf>,
+    /// Sessions the daemon has: id → exit code (None: running).
+    sessions: Mutex<HashMap<String, Option<i32>>>,
+    agents: Mutex<HashMap<String, AgentState>>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+enum Msg {
+    Daemon(Event),
+    Gone,
+}
+
+impl Backend {
+    fn send(&self, req: &Request) -> Res<()> {
+        let mut c = self.client.lock().unwrap();
+        match c.as_mut() {
+            Some(c) => c.send(req).map_err(err),
+            None => Err("no daemon".into()),
+        }
+    }
+
+    fn load(&self) -> Res<(Vec<Project>, usize)> {
+        match state::load(&self.config_dir) {
+            state::Loaded::Ok(p, a) => Ok((p, a)),
+            state::Loaded::Fresh => {
+                let cwd = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+                Ok((state::bootstrap(&cwd).map_err(err)?, 0))
+            }
+            state::Loaded::Broken(msg) => Err(msg),
+        }
+    }
+
+    fn save(&self, projects: &[Project], active: usize) -> Res<()> {
+        state::save(&self.config_dir, projects, active).map_err(err)
+    }
+}
+
+// ── environment ──────────────────────────────────────────────────────────
+
+/// An app opened from Finder gets a bare PATH and no locale, so `claude`
+/// would not be found and shells would mangle UTF-8. Take PATH from the
+/// user's login shell, as a terminal would have it.
+fn fix_environment() {
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(login_shell);
+    let out = std::process::Command::new(&shell)
+        .args(["-ilc", "printf '\\n__DECK_PATH__%s__DECK_END__' \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    // SAFETY: called first thing in main, before any other thread exists.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        if let Ok(out) = out {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(path) = text.split("__DECK_PATH__").nth(1).and_then(|s| s.split("__DECK_END__").next())
+                && !path.is_empty()
+            {
+                std::env::set_var("PATH", path);
+            }
+        }
+        if std::env::var_os("LANG").is_none() {
+            std::env::set_var("LANG", "en_US.UTF-8");
+        }
+    }
+}
+
+/// The user's shell from the directory service (`dscl`), when the app
+/// was started without `$SHELL`.
+fn login_shell() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    std::process::Command::new("dscl")
+        .args([".", "-read", &format!("/Users/{user}"), "UserShell"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_whitespace().nth(1).map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// The `deck` command line binary: it runs the daemon and the agent hooks.
+fn find_deck() -> Res<PathBuf> {
+    if let Some(p) = std::env::var_os("DECK_BIN") {
+        return Ok(PathBuf::from(p));
+    }
+    // Not the app's own folder: on a case-insensitive disk "deck" there is
+    // the app itself (Deck.app/Contents/MacOS/Deck).
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".local/bin"));
+    }
+    dirs.push("/opt/homebrew/bin".into());
+    dirs.push("/usr/local/bin".into());
+    dirs.into_iter()
+        .map(|d| d.join("deck"))
+        .find(|p| p.is_file())
+        .ok_or_else(|| "deck not found: install it (curl …/install.sh | sh) or set DECK_BIN".into())
+}
+
+// ── JSON for the web view ────────────────────────────────────────────────
+
+fn kind_str(k: &TabKind) -> String {
+    match k {
+        TabKind::Agent(AgentKind::Claude) => "claude".into(),
+        TabKind::Agent(AgentKind::Codex) => "codex".into(),
+        TabKind::Agent(AgentKind::Gemini) => "gemini".into(),
+        TabKind::Agent(AgentKind::Other(s)) => s.clone(),
+        TabKind::Shell => "shell".into(),
+        TabKind::Command => "command".into(),
+        TabKind::Editor { .. } => "editor".into(),
+        TabKind::Diff { .. } => "diff".into(),
+    }
+}
+
+fn agent_str(s: AgentState) -> &'static str {
+    match s {
+        AgentState::Idle => "idle",
+        AgentState::Working => "working",
+        AgentState::Waiting => "waiting",
+        AgentState::Done => "done",
+    }
+}
+
+fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<String, AgentState>) -> Value {
+    let (status, code) = match sessions.get(&t.id) {
+        Some(None) => ("running", None),
+        Some(Some(c)) => ("exited", Some(*c)),
+        None => ("stopped", None),
+    };
+    json!({
+        "id": t.id,
+        "name": t.name,
+        "kind": kind_str(&t.kind),
+        "status": status,
+        "code": code,
+        "agent": agents.get(&t.id).map(|s| agent_str(*s)),
+    })
+}
+
+fn mark_str(m: GitMark) -> &'static str {
+    match m {
+        GitMark::Modified => "M",
+        GitMark::Added => "A",
+        GitMark::Deleted => "D",
+        GitMark::Renamed => "R",
+        GitMark::Untracked => "U",
+        GitMark::Ignored => "I",
+        GitMark::Conflict => "C",
+    }
+}
+
+fn section_str(s: ChangeSection) -> &'static str {
+    match s {
+        ChangeSection::Conflicts => "conflicts",
+        ChangeSection::Staged => "staged",
+        ChangeSection::Unstaged => "unstaged",
+        ChangeSection::Untracked => "untracked",
+    }
+}
+
+// ── commands ─────────────────────────────────────────────────────────────
+
+/// Projects → folders → workspaces → tabs, with each tab's live state.
+#[tauri::command]
+fn tree(b: State<Backend>) -> Res<Value> {
+    let (mut projects, active) = b.load()?;
+    for p in &mut projects {
+        for f in &mut p.folders {
+            if let Ok(list) = git::worktrees(&f.repo_path) {
+                state::sync_folder(f, &list);
+            }
+        }
+    }
+    let sessions = b.sessions.lock().unwrap().clone();
+    let agents = b.agents.lock().unwrap().clone();
+    let (cfg, _) = config::load(&b.config_dir);
+    let templates: Vec<Value> = config::templates(&cfg, config::detected_templates())
+        .iter()
+        .map(|t| json!({ "label": t.label, "kind": kind_str(&t.kind) }))
+        .collect();
+    let projects: Vec<Value> = projects
+        .iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "collapsed": p.collapsed,
+                "folders": p.folders.iter().map(|f| json!({
+                    "name": f.name,
+                    "path": f.repo_path,
+                    "workspaces": f.workspaces.iter().map(|w| json!({
+                        "name": w.name,
+                        "branch": w.branch(),
+                        "path": w.path,
+                        "worktree": matches!(w.kind, WorkspaceKind::Worktree { .. }),
+                        "missing": !state::expand_home(&w.path).is_dir(),
+                        "activeTab": w.active_tab,
+                        "tabs": w.tabs.iter().map(|t| tab_json(t, &sessions, &agents)).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "projects": projects, "active": active, "templates": templates }))
+}
+
+/// Show a tab: attach to its process, or start it.
+#[tauri::command]
+fn open_tab(b: State<Backend>, id: String, rows: u16, cols: u16) -> Res<()> {
+    let known = b.sessions.lock().unwrap().contains_key(&id);
+    if known {
+        return b.send(&Request::Attach { id });
+    }
+    start(&b, id, rows, cols)
+}
+
+/// Start (or start again) a tab's process.
+#[tauri::command]
+fn restart_tab(b: State<Backend>, id: String, rows: u16, cols: u16) -> Res<()> {
+    start(&b, id, rows, cols)
+}
+
+fn start(b: &Backend, id: String, rows: u16, cols: u16) -> Res<()> {
+    let (projects, _) = b.load()?;
+    let (ws, tab) = projects
+        .iter()
+        .flat_map(|p| &p.folders)
+        .flat_map(|f| &f.workspaces)
+        .find_map(|w| w.tabs.iter().find(|t| t.id == id).map(|t| (w, t)))
+        .ok_or("tab not found")?;
+    let (spec, _) = hooks::spawn_spec(ws, tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
+    b.sessions.lock().unwrap().insert(id.clone(), None);
+    b.send(&Request::Spawn { id, spec, rows, cols })
+}
+
+#[tauri::command]
+fn input(b: State<Backend>, id: String, data: String, binary: bool) -> Res<()> {
+    let data = if binary { data.chars().map(|c| c as u32 as u8).collect() } else { data.into_bytes() };
+    b.send(&Request::Input { id, data })
+}
+
+#[tauri::command]
+fn resize(b: State<Backend>, id: String, rows: u16, cols: u16) -> Res<()> {
+    b.send(&Request::Resize { id, rows, cols })
+}
+
+/// New tab in the workspace at `path`, from the template `label`.
+#[tauri::command]
+fn new_tab(b: State<Backend>, path: PathBuf, label: String) -> Res<String> {
+    let (cfg, _) = config::load(&b.config_dir);
+    let template = config::templates(&cfg, config::detected_templates())
+        .into_iter()
+        .find(|t| t.label == label)
+        .ok_or("unknown template")?;
+    let (mut projects, active) = b.load()?;
+    let ws = projects
+        .iter_mut()
+        .flat_map(|p| &mut p.folders)
+        .flat_map(|f| &mut f.workspaces)
+        .find(|w| w.path == path)
+        .ok_or("workspace not found")?;
+    let taken = |n: &str| ws.tabs.iter().any(|t| t.name == n);
+    let name = if taken(&template.label) {
+        (2..).map(|i| format!("{}·{i}", template.label)).find(|n| !taken(n)).unwrap_or_default()
+    } else {
+        template.label.clone()
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
+    let id = format!("{}#{}-{:x}", ws.path.display(), name, stamp);
+    ws.tabs.push(Tab {
+        id: id.clone(),
+        name,
+        kind: template.kind,
+        launch: template.launch,
+        status: TabStatus::NotStarted,
+        activity: Activity::Idle,
+        unseen: false,
+        last_output: None,
+        session: None,
+        resumed: false,
+    });
+    ws.active_tab = ws.tabs.len() - 1;
+    b.save(&projects, active)?;
+    Ok(id)
+}
+
+/// Stop a tab's process and forget the tab.
+#[tauri::command]
+fn close_tab(b: State<Backend>, id: String) -> Res<()> {
+    if b.sessions.lock().unwrap().remove(&id).is_some() {
+        b.send(&Request::Kill { id: id.clone() })?;
+    }
+    let (mut projects, active) = b.load()?;
+    for w in projects.iter_mut().flat_map(|p| &mut p.folders).flat_map(|f| &mut f.workspaces) {
+        if let Some(i) = w.tabs.iter().position(|t| t.id == id) {
+            w.tabs.remove(i);
+            w.active_tab = w.active_tab.min(w.tabs.len().saturating_sub(1));
+        }
+    }
+    b.save(&projects, active)
+}
+
+/// Remember the tab shown last in a workspace.
+#[tauri::command]
+fn select_tab(b: State<Backend>, id: String) -> Res<()> {
+    let (mut projects, active) = b.load()?;
+    for w in projects.iter_mut().flat_map(|p| &mut p.folders).flat_map(|f| &mut f.workspaces) {
+        if let Some(i) = w.tabs.iter().position(|t| t.id == id) {
+            if w.active_tab == i {
+                return Ok(());
+            }
+            w.active_tab = i;
+        }
+    }
+    b.save(&projects, active)
+}
+
+#[derive(Serialize)]
+struct Change {
+    section: &'static str,
+    path: String,
+    mark: &'static str,
+    added: Option<u32>,
+    removed: Option<u32>,
+}
+
+#[tauri::command]
+async fn git_status(path: PathBuf) -> Res<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = git::status(&path).map_err(err)?;
+        let changes: Vec<Change> = s
+            .changes
+            .iter()
+            .map(|c| Change {
+                section: section_str(c.section),
+                path: c.path.clone(),
+                mark: mark_str(c.mark),
+                added: c.added,
+                removed: c.removed,
+            })
+            .collect();
+        Ok(json!({ "branch": s.branch, "ahead": s.ahead, "behind": s.behind, "changes": changes }))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn stage(b: State<'_, Backend>, path: PathBuf, files: Vec<String>, on: bool) -> Res<String> {
+    let trash = b.config_dir.join("trash");
+    tauri::async_runtime::spawn_blocking(move || {
+        let op = if on { scm::GitOp::Stage(files) } else { scm::GitOp::Unstage(files) };
+        scm::run(&path, &trash, &op).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn commit(path: PathBuf, message: String, all: bool) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || git::commit(&path, &message, all).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn list_files(path: PathBuf) -> Res<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git::list_files(&path).into_iter().take(5000).map(|p| p.to_string_lossy().into_owned()).collect()
+    })
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+fn reveal(path: PathBuf) -> Res<()> {
+    files::reveal(&path).map_err(err)
+}
+
+#[tauri::command]
+fn open_file(path: PathBuf) -> Res<()> {
+    files::open_default(&path).map_err(err)
+}
+
+/// Plan usage of claude and codex (each signed-in one).
+#[tauri::command]
+async fn plan_usage(b: State<'_, Backend>) -> Res<Value> {
+    if !config::load(&b.config_dir).0.usage {
+        return Ok(json!([]));
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Ok(json!([])) };
+    let list = tauri::async_runtime::spawn_blocking(move || usage::fetch_all(&home)).await.map_err(err)?;
+    Ok(json!(list
+        .iter()
+        .map(|u| json!({
+            "provider": match u.provider { usage::Provider::Claude => "claude", usage::Provider::Codex => "codex" },
+            "error": u.error,
+            "windows": u.windows.iter().map(|w| json!({ "label": w.label, "used": w.used, "resetsAt": w.resets_at })).collect::<Vec<_>>(),
+        }))
+        .collect::<Vec<_>>()))
+}
+
+// ── daemon events → web view ─────────────────────────────────────────────
+
+fn connect(app: &AppHandle) -> Res<()> {
+    let b = app.state::<Backend>();
+    let (tx, rx) = mpsc::channel();
+    let mut client = Client::connect_or_start_with(&b.socket, &b.deck, tx, Msg::Daemon, Msg::Gone).map_err(err)?;
+    client.send(&Request::List).map_err(err)?;
+    if client.has_agents() {
+        client.send(&Request::Agents).map_err(err)?;
+    }
+    *b.client.lock().unwrap() = Some(client);
+    let app = app.clone();
+    thread::spawn(move || {
+        for msg in rx {
+            let b = app.state::<Backend>();
+            match msg {
+                Msg::Gone => {
+                    *b.client.lock().unwrap() = None;
+                    let _ = app.emit("gone", ());
+                    return;
+                }
+                Msg::Daemon(ev) => forward(&app, &b, ev),
+            }
+        }
+    });
+    Ok(())
+}
+
+fn forward(app: &AppHandle, b: &Backend, ev: Event) {
+    let _ = match ev {
+        Event::Hello { .. } => Ok(()),
+        Event::Sessions(list) => {
+            *b.sessions.lock().unwrap() = list.into_iter().map(|s| (s.id, s.exited)).collect();
+            app.emit("sessions", ())
+        }
+        Event::Snapshot { id, rows, cols, data } => {
+            app.emit("snapshot", json!({ "id": id, "rows": rows, "cols": cols, "data": base64(&data) }))
+        }
+        Event::Output { id, data } => app.emit("output", json!({ "id": id, "data": base64(&data) })),
+        Event::Exited { id, code } => {
+            b.sessions.lock().unwrap().insert(id.clone(), Some(code));
+            app.emit("exited", json!({ "id": id, "code": code }))
+        }
+        Event::Error { msg } => app.emit("daemon-error", msg),
+        Event::Agent { id, state, .. } => {
+            b.agents.lock().unwrap().insert(id.clone(), state);
+            app.emit("agent", json!({ "id": id, "state": agent_str(state) }))
+        }
+        Event::Agents(list) => {
+            let mut agents = b.agents.lock().unwrap();
+            for (id, state, _) in list {
+                agents.insert(id, state);
+            }
+            app.emit("sessions", ())
+        }
+    };
+}
+
+/// Ask the daemon for its sessions again (they may change from the TUI).
+#[tauri::command]
+fn refresh(b: State<Backend>) -> Res<()> {
+    b.send(&Request::List)
+}
+
+#[tauri::command]
+fn reconnect(app: AppHandle) -> Res<()> {
+    connect(&app)
+}
+
+/// The app menu, without "Close Window" so ⌘W reaches the page (it
+/// closes a tab there). Edit keeps ⌘C/⌘V working in the web view.
+fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem as P, Submenu};
+    let deck = Submenu::with_items(
+        app,
+        "Deck",
+        true,
+        &[&P::about(app, None, None)?, &P::separator(app)?, &P::hide(app, None)?, &P::hide_others(app, None)?, &P::separator(app)?, &P::quit(app, None)?],
+    )?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[&P::undo(app, None)?, &P::redo(app, None)?, &P::separator(app)?, &P::cut(app, None)?, &P::copy(app, None)?, &P::paste(app, None)?, &P::select_all(app, None)?],
+    )?;
+    let window = Submenu::with_items(app, "Window", true, &[&P::minimize(app, None)?, &P::fullscreen(app, None)?])?;
+    Menu::with_items(app, &[&deck, &edit, &window])
+}
+
+fn main() {
+    fix_environment();
+    let config_dir = config::config_dir();
+    deck::i18n::set(config::language(&config_dir));
+    let socket = deck::protocol::socket_path().expect("socket path");
+    let deck = find_deck().unwrap_or_else(|_| PathBuf::from("deck"));
+    let claude_settings = hooks::write_claude_settings(&config_dir, &deck).ok();
+    let backend = Backend {
+        client: Mutex::new(None),
+        socket,
+        deck,
+        config_dir,
+        claude_settings,
+        sessions: Mutex::new(HashMap::new()),
+        agents: Mutex::new(HashMap::new()),
+    };
+    tauri::Builder::default()
+        .manage(backend)
+        .setup(|app| {
+            app.set_menu(menu(app.handle())?)?;
+            if let Err(e) = connect(app.handle()) {
+                eprintln!("deck: {e}");
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
+            list_files, reveal, open_file, plan_usage, refresh, reconnect
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Deck");
+}
+

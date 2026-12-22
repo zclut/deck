@@ -1,0 +1,22 @@
+[package]
+name = "deck-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Deck as a desktop app: the same daemon, projects and agents, in a window"
+
+# Its own workspace: building deck itself never needs Tauri.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+deck = { path = "../.." }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+[profile.release]
+strip = true
+lto = true

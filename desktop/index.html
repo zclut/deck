@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Deck</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="titlebar" data-tauri-drag-region>
+        <div class="views" role="tablist">
+          <button id="view-ws" class="on" title="Workspace (⌘1… tabs)">Workspace</button>
+          <button id="view-board" title="Tablero de agentes (⌘E)">Tablero</button>
+        </div>
+        <div class="spacer" data-tauri-drag-region></div>
+        <div id="usage" data-tauri-drag-region></div>
+        <button id="toggle-side" class="icon" title="Panel derecho (⌘\)">◧</button>
+      </header>
+
+      <section id="ws-view">
+        <nav id="sidebar">
+          <div class="side-title">Projects</div>
+          <div id="tree"></div>
+        </nav>
+        <main id="main">
+          <div id="tabbar">
+            <div id="tabs"></div>
+            <button id="new-tab" class="icon" title="Nueva tab (⌘T)">+</button>
+          </div>
+          <div id="term-host"></div>
+          <div id="term-empty" class="empty">
+            <p>Sin tabs en este workspace.</p>
+            <p class="muted">⌘T para abrir claude, codex o una shell.</p>
+          </div>
+          <div id="term-exited" class="exited-bar"></div>
+        </main>
+        <aside id="side">
+          <div class="seg">
+            <button id="side-changes" class="on">Changes <span id="changes-count"></span></button>
+            <button id="side-files">Files</button>
+          </div>
+          <div id="changes-pane">
+            <div id="branch-line" class="muted"></div>
+            <div id="changes"></div>
+            <div class="commit">
+              <textarea id="commit-msg" rows="3" placeholder="Mensaje del commit"></textarea>
+              <label class="check"><input type="checkbox" id="commit-all" /> Incluir todo (git add -A)</label>
+              <button id="commit-btn" class="primary">Commit</button>
+            </div>
+          </div>
+          <div id="files-pane" hidden>
+            <input id="files-filter" placeholder="Filtrar ficheros" />
+            <div id="files"></div>
+            <button id="reveal-btn">↗ Finder</button>
+          </div>
+        </aside>
+      </section>
+
+      <section id="board-view" hidden>
+        <div id="board-filters">
+          <button data-f="all" class="on">Todos</button>
+          <button data-f="working">Trabajando <span></span></button>
+          <button data-f="waiting">Esperan <span></span></button>
+        </div>
+        <div id="board"></div>
+        <div id="board-empty" class="empty" hidden>
+          <p>No hay consolas abiertas.</p>
+        </div>
+      </section>
+
+      <div id="menu" class="popup" hidden></div>
+      <div id="palette-wrap" class="overlay" hidden>
+        <div id="palette">
+          <input id="palette-input" placeholder="Ir a workspace o tab…" />
+          <div id="palette-list"></div>
+        </div>
+      </div>
+      <div id="confirm-wrap" class="overlay" hidden>
+        <div id="confirm">
+          <p id="confirm-text"></p>
+          <div class="row">
+            <button id="confirm-no">Cancelar</button>
+            <button id="confirm-yes" class="danger">Cerrar</button>
+          </div>
+        </div>
+      </div>
+      <div id="toast" hidden></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
