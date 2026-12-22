@@ -19,10 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One macOS runner builds both: Intel is cross-compiled.
+          # One macOS runner builds both: ARM is cross-compiled. An Intel
+          # one, because GitHub's ARM Macs are often out of capacity.
           - target: aarch64-apple-darwin
             also: x86_64-apple-darwin
-            os: macos-15
+            os: macos-15-intel
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
@@ -64,7 +65,7 @@ jobs:
   # as a sidecar (Contents/MacOS/deck-cli), built by desktop/scripts/sidecar.sh
   # from tauri's beforeBuildCommand. One universal .dmg, unsigned for now.
   desktop:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     # Same as the macOS build: on main a runner shortage doesn't fail the run.
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
     steps:
