@@ -54,6 +54,10 @@ Running several agents at once usually means a dozen terminal tabs, a few worktr
 
 ## Install
 
+Deck comes as two apps, each installable on its own. Both share the same daemon, projects and sessions, so you can use either or both.
+
+### Terminal app (`deck`)
+
 On macOS or Linux, one line:
 
 ```bash
@@ -83,6 +87,18 @@ deck kill-server        # stops the daemon and every process it runs
 rm ~/.local/bin/deck    # or: cargo uninstall deck
 rm -rf ~/.config/deck   # optional: your projects and settings
 ```
+
+### Desktop app (`Deck.app`, macOS)
+
+Download [`Deck-macos-universal.dmg`](https://github.com/zclut/deck/releases/latest/download/Deck-macos-universal.dmg) from the latest release (Apple silicon and Intel), open it and drag Deck to Applications. It brings its own copy of `deck` (`Deck.app/Contents/MacOS/deck-cli`), so it does not need the terminal app installed.
+
+The app is not signed yet, so macOS blocks the first open. Right-click Deck in Applications → **Open** → **Open**, once. Or remove the quarantine flag:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Deck.app
+```
+
+To update, install the new .dmg over the old app, then restart the daemon so it runs the new version: `deck kill-server`, or without the terminal app `/Applications/Deck.app/Contents/MacOS/deck-cli kill-server` (this stops every running console). To uninstall, delete `/Applications/Deck.app`.
 
 ## Usage
 
@@ -149,12 +165,18 @@ Your projects and tabs are saved to `~/.config/deck/state.toml`. Deck saves your
 - **Board view** (`⌘E`): every open console as a live card; the ones waiting for you go first.
 - `⌘P` open a file by name (`name:42` goes to a line) · `⌘⇧F` search in files · `⌘⇧E` explorer · `⌘⇧G` changes · `⌘T` new tab · `⌘W` close · `⌘1…9` switch tab · `⌘K` go to a workspace or tab · `⌘\` toggle the right panel.
 
-It needs the `deck` binary installed (it looks in `$PATH`, `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `$DECK_BIN`). Build it with:
+It runs the daemon and the agent hooks with a `deck` binary, looked up in this order: `$DECK_BIN`; the copy bundled with the app (`Contents/MacOS/deck-cli`, a Tauri sidecar); then `deck` in `$PATH`, `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. If a daemon is already running, the app connects to it, whichever binary started it.
+
+Build it with:
 
 ```sh
-cargo install tauri-cli   # once
-cd desktop && npm install && cargo tauri build   # → src-tauri/target/release/bundle/macos/Deck.app
+cd desktop && npm install
+npx tauri dev                                          # development
+npx tauri build                                        # → src-tauri/target/release/bundle/macos/Deck.app
+npx tauri build --target universal-apple-darwin --bundles dmg   # what CI releases (needs both Mac Rust targets)
 ```
+
+`tauri dev` and `tauri build` first run `scripts/sidecar.sh`, which builds the root `deck` crate and copies it to `src-tauri/binaries/deck-cli-<target>` (git-ignored). Plain `cargo test` or `cargo clippy` in `src-tauri` need that file too: run `sh scripts/sidecar.sh` once (a debug build for this machine).
 
 While the TUI is open, tabs created from the app are not in its memory, and the TUI's next save of `state.toml` drops them (their processes keep running).
 
@@ -186,7 +208,7 @@ deck keys          # show the raw bytes your terminal sends per key
 cargo test                    # unit tests (git, worktrees, palette, UI hit map…)
 cargo clippy --all-targets
 
-# releases: push a tag and GitHub Actions publishes the binaries
+# releases: push a tag and GitHub Actions publishes the binaries and Deck.app's .dmg
 git tag v0.1.0 && git push origin v0.1.0
 
 # regenerate the README screenshots and GIF (needs Pillow + JetBrainsMono Nerd Font)
