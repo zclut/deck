@@ -70,6 +70,47 @@ pub fn worktrees(repo: &Path) -> Result<Vec<WorktreeInfo>> {
     Ok(parse_worktrees(&git(repo, &["worktree", "list", "--porcelain"])?))
 }
 
+/// A local or remote branch, as `git for-each-ref` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    /// Short name: `main`, `origin/main`.
+    pub name: String,
+    pub remote: bool,
+    /// Checked out in `dir`.
+    pub current: bool,
+    /// Last commit, relative (`2 days ago`).
+    pub date: String,
+    pub subject: String,
+}
+
+const BRANCH_FORMAT: &str =
+    "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(committerdate:relative)%00%(subject)";
+
+/// Local and remote branches of the repo at `dir`, most recent commit first.
+pub fn branches(dir: &Path) -> Result<Vec<Branch>> {
+    let out = git(dir, &["for-each-ref", "--sort=-committerdate", BRANCH_FORMAT, "refs/heads", "refs/remotes"])?;
+    Ok(parse_branches(&out))
+}
+
+/// Lines of `for-each-ref` with `BRANCH_FORMAT` (`origin/HEAD` left out).
+pub fn parse_branches(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\0').collect();
+            if f.len() < 5 || f[1].ends_with("/HEAD") {
+                return None;
+            }
+            Some(Branch {
+                current: f[0] == "*",
+                remote: f[1].starts_with("refs/remotes/"),
+                name: f[2].to_string(),
+                date: f[3].to_string(),
+                subject: f[4].to_string(),
+            })
+        })
+        .collect()
+}
+
 pub fn branch_exists(repo: &Path, branch: &str) -> bool {
     git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
@@ -429,6 +470,33 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert_eq!(w[0], WorktreeInfo { path: "/r".into(), branch: Some("dev".into()), head: "0123456".into(), main: true, prunable: false });
         assert_eq!((w[1].branch.clone(), w[1].main, w[1].prunable), (None, false, true));
+    }
+
+    #[test]
+    fn lists_local_and_remote_branches() {
+        let d = TempDir::new();
+        let r = repo(&d);
+        run(&r, &["branch", "feat/x"]);
+        run(&r, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(&r, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let list = branches(&r).unwrap();
+        let mut names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["dev", "feat/x", "origin/main"], "no origin/HEAD");
+        let dev = list.iter().find(|b| b.name == "dev").unwrap();
+        assert!(dev.current && !dev.remote);
+        assert_eq!(dev.subject, "init");
+        assert!(list.iter().find(|b| b.name == "origin/main").unwrap().remote);
+        assert!(branches(&d.0).is_err(), "not a repo");
+    }
+
+    #[test]
+    fn parses_branch_lines() {
+        let text = "*\0refs/heads/main\0main\x003 days ago\0fix: a\n \0refs/remotes/origin/HEAD\0origin\0x\0y\n \0refs/remotes/origin/dev\0origin/dev\x001 hour ago\0wip\n";
+        let b = parse_branches(text);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0], Branch { name: "main".into(), remote: false, current: true, date: "3 days ago".into(), subject: "fix: a".into() });
+        assert!(b[1].remote && !b[1].current);
     }
 
     #[test]

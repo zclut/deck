@@ -98,13 +98,15 @@ Press `⏎` to enter a tab and `Esc` to come back. In full-screen programs like 
 | `↑↓` `j k` | Move between workspaces and projects |
 | `⏎` · `← →` | Enter a tab · switch tabs (on a project header: fold / unfold) |
 | `Cmd+P` · `Ctrl+P` | Command palette |
-| `n` · `x` · `r` | New · close · rename tab |
+| `n` · `x` · `r` | New · close · rename tab (on a project header, `r` renames the project) |
+| `R` | Rename the folder (only the name shown in deck) |
 | `c` · `s` | Run · save a command |
-| `w` · `X` | New workspace (git worktree) · delete workspace or remove project |
+| `w` · `X` | New workspace (git worktree; pick the base from the branch list) · delete workspace or remove project |
 | `p` · `a` | New project · add a folder to it |
 | `K` `J` · `⇧↑↓` | Move the project up / down |
 | `f` · `g` · `Tab` | Files panel · changes panel · cycle focus |
 | `e` · `Del` | Open in editor · move to Trash |
+| `⏎` on a `.md` | Rendered preview: `↑↓` `PgUp PgDn` `g G` scroll, `c` raw code, `e` edit, `Esc` close |
 | `+` `-` `space` · `d` · `S` | Stage · unstage · toggle · discard · stage all |
 | `C` | Commit (`Ctrl+G` generates the message with AI, `m` picks the model) |
 | `b` · `z` | Toggle right panel · zen mode |

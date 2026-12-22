@@ -4,7 +4,7 @@ mod dialogs;
 pub mod icons;
 mod panels;
 mod screen;
-mod theme;
+pub mod theme;
 
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
@@ -98,6 +98,10 @@ pub fn draw(f: &mut Frame, app: &App, terms: &Terminals) -> Hits {
             let area = dialogs::image(f, rel);
             hits.push(area, crate::app::Target::ImageArea);
         }
+        Overlay::Markdown(v) => {
+            let area = dialogs::markdown(f, v);
+            hits.push(area, crate::app::Target::MarkdownArea);
+        }
         Overlay::Palette(p) => dialogs::palette(f, p, &mut hits),
         // Drawn inside the changes panel; a box only when the panel does
         // not fit.
@@ -112,7 +116,7 @@ pub fn draw(f: &mut Frame, app: &App, terms: &Terminals) -> Hits {
         }
         Overlay::ConfirmDiscard { path, section, .. } => dialogs::confirm_discard(f, path, *section),
         Overlay::NewTab(form) => dialogs::new_tab(f, form),
-        Overlay::Rename(input) => dialogs::rename(f, input),
+        Overlay::Rename { target, input } => dialogs::rename(f, *target, input),
         Overlay::ConfirmClose { name, .. } => dialogs::confirm_close(f, name),
         Overlay::NewProject(form) => dialogs::new_project(f, form),
         Overlay::AddFolder(input) => dialogs::add_folder(f, input, &app.projects[app.project].name),
@@ -339,7 +343,16 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
                 ("Esc", tr("cancel", "cancelar")),
             ];
         }
-        Overlay::Rename(_) => return vec![("⏎", tr("save", "guardar")), ("Esc", tr("cancel", "cancelar"))],
+        Overlay::Markdown(ref v) => {
+            return vec![
+                ("↑↓ PgUp PgDn g G", tr("scroll", "desplazar")),
+                ("c", if v.code { tr("preview", "vista previa") } else { tr("code", "código") }),
+                ("e", tr("edit", "editar")),
+                ("o", "Finder"),
+                ("Esc", tr("close", "cerrar")),
+            ];
+        }
+        Overlay::Rename { .. } => return vec![("⏎", tr("save", "guardar")), ("Esc", tr("cancel", "cancelar"))],
         Overlay::ConfirmClose { .. } => {
             return vec![("y", tr("close and kill", "cerrar y matar")), ("n", tr("cancel", "cancelar"))];
         }
@@ -413,6 +426,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("⏎", tr("fold", "plegar")),
             ("← →", tr("fold/unfold", "plegar/abrir")),
             ("X ×", tr("remove", "quitar")),
+            ("r", tr("rename", "renombrar")),
             ("w", "workspace"),
             ("a", tr("folder", "carpeta")),
             ("p", tr("new project", "proyecto nuevo")),
@@ -668,6 +682,53 @@ mod tests {
         // It reaches the header (at the real time, past those resets).
         let screen = render(&app, 140, 10);
         assert!(screen.lines().next().unwrap().contains("5h 0%  7d 0%"), "{screen}");
+    }
+
+    #[test]
+    fn markdown_view_renders_and_remembers_its_size() {
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        let text: String = "# Notes\n\n**bold** words\n\n".to_string() + &"- item\n".repeat(60);
+        app.open_markdown("docs/notes.md".into(), Ok(text));
+        let (rows, hits) = frame(&app, 100, 30);
+        let screen = rows.join("\n");
+        assert!(screen.contains("docs/notes.md") && screen.contains("# Notes") && screen.contains("• item"), "{screen}");
+        assert!(!screen.contains("**bold**"));
+        let crate::app::Overlay::Markdown(v) = &app.overlay else { panic!() };
+        let (max, page) = v.fit.get();
+        assert!(page > 20 && max > 30, "{max} {page}");
+        assert!(hits.at(50, 15) == Some(crate::app::Target::MarkdownArea));
+        // Code view: the raw text with line numbers.
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), false);
+        let screen = render(&app, 100, 30);
+        assert!(screen.contains("1 │ # Notes") && screen.contains("**bold**"), "{screen}");
+        assert!(screen.contains("code"));
+    }
+
+    #[test]
+    fn new_workspace_dialog_lists_branches() {
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE), false);
+        let crate::app::Overlay::NewWorkspace { repo, .. } = &app.overlay else { panic!() };
+        let repo = repo.clone();
+        let b = |name: &str, current: bool| crate::git::Branch {
+            name: name.into(),
+            remote: name.starts_with("origin/"),
+            current,
+            date: "2 days ago".into(),
+            subject: String::new(),
+        };
+        let list = (0..9).map(|i| b(&format!("feat/{i}"), false)).chain([b("main", true), b("origin/main", false)]).collect();
+        app.branches_loaded(&repo, list);
+        let screen = render(&app, 100, 40);
+        // Scrolled so the current branch (the default base) shows.
+        assert!(screen.contains("feat/4") && screen.contains("● main") && screen.contains("2 days ago") && screen.contains("5 more"), "{screen}");
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), false);
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL), false);
+        for c in "origin".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), false);
+        }
+        let screen = render(&app, 100, 40);
+        assert!(screen.contains("origin/main") && !screen.contains("feat/0"), "{screen}");
     }
 
     #[test]

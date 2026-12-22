@@ -15,7 +15,12 @@ pub enum Action {
     Activate,
     NewTab,
     CloseTab,
+    /// Rename the visible tab (on a project header: the project).
     RenameTab,
+    /// Rename the shown project / the active workspace's folder (in deck
+    /// only; nothing on disk).
+    RenameProject,
+    RenameFolder,
     NewProject,
     AddFolder,
     NewWorkspace,
@@ -284,6 +289,7 @@ fn nav_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('n') => Action::NewTab,
         KeyCode::Char('x') => Action::CloseTab,
         KeyCode::Char('r') => Action::RenameTab,
+        KeyCode::Char('R') => Action::RenameFolder,
         KeyCode::Char('c') => Action::Commands,
         KeyCode::Char('C') => Action::Commit,
         KeyCode::Char('+') => Action::Stage,

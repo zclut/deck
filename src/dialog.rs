@@ -253,7 +253,8 @@ impl NewTabForm {
     }
 }
 
-/// New workspace: a branch (new or existing) and the base for a new one.
+/// New workspace: a branch (new or existing) and the base for a new one,
+/// typed or picked from the repo's branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewWorkspaceForm {
     pub branch: TextInput,
@@ -261,19 +262,88 @@ pub struct NewWorkspaceForm {
     /// true: editing the base.
     pub on_base: bool,
     pub error: Option<String>,
+    /// Local and remote branches, most recent first (empty until loaded).
+    pub branches: Vec<crate::git::Branch>,
+    /// What was typed in the base field; filters `branches`.
+    pub query: String,
+    /// Highlighted line of `matches()`; its name is in `base`.
+    pub picked: Option<usize>,
+    base_edited: bool,
 }
+
+/// Rows of the branch list in the new workspace form.
+pub const BRANCH_ROWS: usize = 6;
 
 impl NewWorkspaceForm {
     pub fn new(base: &str) -> Self {
         let mut b = TextInput::default();
         b.set(base);
-        NewWorkspaceForm { branch: TextInput::default(), base: b, on_base: false, error: None }
+        NewWorkspaceForm {
+            branch: TextInput::default(),
+            base: b,
+            on_base: false,
+            error: None,
+            branches: Vec::new(),
+            query: String::new(),
+            picked: None,
+            base_edited: false,
+        }
+    }
+
+    /// The repo's branches arrived. Unless a base was typed already, the
+    /// default becomes the checked-out branch (else origin/main, main).
+    pub fn set_branches(&mut self, list: Vec<crate::git::Branch>) {
+        self.branches = list;
+        if self.base_edited {
+            return;
+        }
+        let default = self
+            .branches
+            .iter()
+            .find(|b| b.current)
+            .or_else(|| self.branches.iter().find(|b| b.name == "origin/main"))
+            .or_else(|| self.branches.iter().find(|b| b.name == "main"))
+            .map(|b| b.name.clone());
+        if let Some(name) = default {
+            self.base.set(&name);
+        }
+        self.picked = self.matches().iter().position(|b| b.name == self.base.value);
+    }
+
+    /// Branches whose name contains what was typed (any case).
+    pub fn matches(&self) -> Vec<&crate::git::Branch> {
+        let q = self.query.to_lowercase();
+        self.branches.iter().filter(|b| b.name.to_lowercase().contains(&q)).collect()
+    }
+
+    fn pick(&mut self, delta: isize) {
+        let n = self.matches().len();
+        if n == 0 {
+            return;
+        }
+        let next = match self.picked {
+            None if delta > 0 => Some(0),
+            None => None,
+            Some(0) if delta < 0 => None,
+            Some(i) => Some((i as isize + delta).clamp(0, n as isize - 1) as usize),
+        };
+        self.picked = next;
+        let name = match next {
+            Some(i) => self.matches()[i].name.clone(),
+            // Back above the list: what was typed.
+            None if self.base_edited => self.query.clone(),
+            None => return,
+        };
+        self.base.set(&name);
+        self.error = None;
     }
 
     pub fn handle(&mut self, key: &KeyEvent) -> Outcome<(String, String)> {
         match key.code {
             KeyCode::Esc => return Outcome::Cancel,
             KeyCode::Tab | KeyCode::BackTab => self.on_base = !self.on_base,
+            KeyCode::Down if !self.on_base => self.on_base = true,
+            KeyCode::Up | KeyCode::Down if self.on_base => self.pick(if key.code == KeyCode::Up { -1 } else { 1 }),
             KeyCode::Enter => {
                 let (branch, base) = (self.branch.value.trim(), self.base.value.trim());
                 if branch.is_empty() {
@@ -289,9 +359,16 @@ impl NewWorkspaceForm {
                     return Outcome::Submit((branch.to_string(), base.to_string()));
                 }
             }
+            _ if self.on_base => {
+                if self.base.handle(key) {
+                    self.error = None;
+                    self.base_edited = true;
+                    self.query = self.base.value.clone();
+                    self.picked = None;
+                }
+            }
             _ => {
-                let input = if self.on_base { &mut self.base } else { &mut self.branch };
-                if input.handle(key) {
+                if self.branch.handle(key) {
                     self.error = None;
                 }
             }
@@ -808,6 +885,72 @@ mod tests {
         f.handle(&k(KeyCode::Char('2')));
         assert_eq!(f.handle(&k(KeyCode::Enter)), Outcome::Submit(("feat/cart".into(), "dev2".into())));
         assert_eq!(f.handle(&k(KeyCode::Esc)), Outcome::Cancel);
+    }
+
+    fn br(name: &str, current: bool) -> crate::git::Branch {
+        crate::git::Branch {
+            name: name.into(),
+            remote: name.contains('/'),
+            current,
+            date: String::new(),
+            subject: String::new(),
+        }
+    }
+
+    #[test]
+    fn new_workspace_base_from_branch_list() {
+        let mut f = NewWorkspaceForm::new("main");
+        f.set_branches(vec![br("feat/a", false), br("dev", true), br("origin/main", false), br("origin/dev", false)]);
+        assert_eq!(f.base.value, "dev", "the current branch is the default");
+        assert_eq!(f.picked, Some(1));
+        for c in "x".chars() {
+            f.handle(&k(KeyCode::Char(c)));
+        }
+        // ↓ from the branch field goes to the base; ↓ ↑ move in the list.
+        f.handle(&k(KeyCode::Down));
+        assert!(f.on_base);
+        f.handle(&k(KeyCode::Down));
+        assert_eq!(f.base.value, "origin/main");
+        f.handle(&k(KeyCode::Up));
+        f.handle(&k(KeyCode::Up));
+        assert_eq!(f.base.value, "feat/a");
+        // Typing filters (any case) and drops the pick.
+        f.base.set("");
+        for c in "DEV".chars() {
+            f.handle(&k(KeyCode::Char(c)));
+        }
+        let names: Vec<&str> = f.matches().iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["dev", "origin/dev"]);
+        assert_eq!(f.picked, None);
+        f.handle(&k(KeyCode::Down));
+        f.handle(&k(KeyCode::Down));
+        assert_eq!(f.base.value, "origin/dev");
+        assert_eq!(f.handle(&k(KeyCode::Enter)), Outcome::Submit(("x".into(), "origin/dev".into())));
+        // Up past the top: back to what was typed.
+        f.handle(&k(KeyCode::Up));
+        f.handle(&k(KeyCode::Up));
+        assert_eq!((f.picked, f.base.value.as_str()), (None, "DEV"));
+        // A ref that is no branch can still be typed.
+        f.base.set("");
+        for c in "v1.2.0".chars() {
+            f.handle(&k(KeyCode::Char(c)));
+        }
+        assert!(f.matches().is_empty());
+        f.handle(&k(KeyCode::Down));
+        assert_eq!(f.handle(&k(KeyCode::Enter)), Outcome::Submit(("x".into(), "v1.2.0".into())));
+    }
+
+    #[test]
+    fn new_workspace_default_base_without_current_branch() {
+        let mut f = NewWorkspaceForm::new("main");
+        f.set_branches(vec![br("feat/a", false), br("origin/main", false), br("main", false)]);
+        assert_eq!(f.base.value, "origin/main");
+        // A base typed before the list arrives is kept.
+        let mut f = NewWorkspaceForm::new("main");
+        f.handle(&k(KeyCode::Tab));
+        f.handle(&k(KeyCode::Char('2')));
+        f.set_branches(vec![br("dev", true)]);
+        assert_eq!(f.base.value, "main2");
     }
 
     #[test]

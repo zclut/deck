@@ -33,6 +33,7 @@ pub mod shots;
 pub mod ui;
 pub mod usage;
 pub mod files;
+pub mod markdown;
 
 /// Standard base64 (with padding).
 pub fn base64(data: &[u8]) -> String {
