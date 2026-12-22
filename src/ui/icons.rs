@@ -62,6 +62,9 @@ pub fn files() -> &'static str {
 pub fn changes() -> &'static str {
     pick("\u{f1d3}", "")
 }
+pub fn history() -> &'static str {
+    pick("\u{f1da}", "")
+}
 pub fn waiting() -> &'static str {
     pick("\u{f256}", "?")
 }

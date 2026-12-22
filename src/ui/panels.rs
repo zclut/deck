@@ -438,14 +438,31 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
     let tab_style = |active: bool| {
         if active { theme::bold(theme::ACCENT) } else { theme::dim() }
     };
-    let files = Span::styled(trf!("{} Files", "{} Archivos", icons::files()), tab_style(s.view == SideView::Files));
-    let changes = Span::styled(
-        trf!("{} Changes {}", "{} Cambios {}", icons::changes(), s.changes().len()),
-        tab_style(s.view == SideView::Changes),
-    );
-    let (fw, cw) = (files.width() as u16, changes.width() as u16);
+    // Each view's name; when they don't all fit (History shown), the
+    // others shrink to their icon (with ASCII icons the names stay).
+    let names = [
+        (SideView::Files, icons::files(), crate::i18n::tr("Files", "Archivos"), String::new()),
+        (SideView::Changes, icons::changes(), crate::i18n::tr("Changes", "Cambios"), format!(" {}", s.changes().len())),
+        (SideView::History, icons::history(), crate::i18n::tr("History", "Historial"), String::new()),
+    ];
+    let label = |compact: bool, (view, icon, name, extra): &(SideView, &str, &str, String)| {
+        let text = if *view != s.view && *view == SideView::History {
+            // Not shown: just its icon (the title is narrow).
+            if icon.is_empty() { "Log".to_string() } else { icon.to_string() }
+        } else if compact && *view != s.view && !icon.is_empty() {
+            format!("{icon}{extra}")
+        } else {
+            format!("{icon} {name}{extra}").trim_start().to_string()
+        };
+        Span::styled(text, tab_style(*view == s.view))
+    };
+    let full: usize = names.iter().map(|n| label(false, n).width() + 3).sum();
+    let compact = full > area.width.saturating_sub(2) as usize;
+    let [files, changes, history] = [0, 1, 2].map(|i| label(compact, &names[i]));
+    let (fw, cw, lw) = (files.width() as u16, changes.width() as u16, history.width() as u16);
     let fx = area.x + 2;
     let cx = fx + fw + 3;
+    let lx = cx + cw + 3;
     let right = area.right().saturating_sub(1);
     if fx < right {
         hits.push(Rect::new(fx, area.y, fw.min(right - fx), 1), Target::SideView(SideView::Files));
@@ -453,7 +470,18 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
     if cx < right {
         hits.push(Rect::new(cx, area.y, cw.min(right - cx), 1), Target::SideView(SideView::Changes));
     }
-    let title = Line::from(vec![Span::raw(" "), files, Span::styled(" │ ", theme::dim()), changes, Span::raw(" ")]);
+    if lx < right {
+        hits.push(Rect::new(lx, area.y, lw.min(right - lx), 1), Target::SideView(SideView::History));
+    }
+    let title = Line::from(vec![
+        Span::raw(" "),
+        files,
+        Span::styled(" │ ", theme::dim()),
+        changes,
+        Span::styled(" │ ", theme::dim()),
+        history,
+        Span::raw(" "),
+    ]);
     let mut block = panel(title, focused, theme::ACCENT).padding(Padding::horizontal(1));
     // Files: a button on the bottom edge that shows the folder in Finder
     // (Linux: the file manager).
@@ -474,6 +502,10 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
             PanelView { lines, sel, targets, buttons: vec![], cursor: None }
         }
         SideView::Changes => changes_lines(app, width),
+        SideView::History => {
+            let (lines, sel, targets) = super::history::lines(app, width);
+            PanelView { lines, sel, targets, buttons: vec![], cursor: None }
+        }
     };
     let sel_line = view.sel;
     let lines: Vec<Line> = view

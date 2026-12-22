@@ -269,6 +269,40 @@ pub fn preview(when: &When, n: usize) -> Result<Vec<i64>, String> {
     Ok(out)
 }
 
+// ── who runs the tasks ──────────────────────────────────────────────────
+
+pub const LOCK: &str = "scheduler.lock";
+
+/// Held by the one app instance (TUI or desktop) that runs due tasks: an
+/// `flock` on `scheduler.lock` in deck's config dir. The kernel drops it
+/// when the file closes, so a crash or exit frees it.
+#[derive(Debug)]
+pub struct SchedulerLock {
+    _file: std::fs::File,
+}
+
+impl SchedulerLock {
+    /// Take the lock if nobody holds it; None if another instance does (or
+    /// the file can't be opened).
+    pub fn try_acquire(dir: &Path) -> Option<SchedulerLock> {
+        use std::os::fd::AsRawFd;
+        std::fs::create_dir_all(dir).ok()?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).ok()?;
+        // SAFETY: flock on a descriptor we own; no memory is passed.
+        let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        (r == 0).then_some(SchedulerLock { _file: file })
+    }
+}
+
+/// Keep the lock if held, else try to take it; true if this instance runs
+/// the tasks now.
+pub fn hold_lock(dir: &Path, lock: &mut Option<SchedulerLock>) -> bool {
+    if lock.is_none() {
+        *lock = SchedulerLock::try_acquire(dir);
+    }
+    lock.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +417,21 @@ mod tests {
         // Already recorded, or unknown tab: nothing changes.
         assert!(!record_exit(&mut list, "tab-a", 9));
         assert!(!record_exit(&mut list, "otra", 9));
+    }
+
+    #[test]
+    fn only_one_holder_of_the_scheduler_lock() {
+        let dir = tmp("lock");
+        let first = SchedulerLock::try_acquire(&dir);
+        assert!(first.is_some());
+        // A second open of the file (another app) can't take it…
+        assert!(SchedulerLock::try_acquire(&dir).is_none());
+        let mut other = None;
+        assert!(!hold_lock(&dir, &mut other));
+        // …until the holder goes away (exit or crash closes the file).
+        drop(first);
+        assert!(hold_lock(&dir, &mut other));
+        assert!(hold_lock(&dir, &mut other), "kept once held");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

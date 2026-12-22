@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub enum SideView {
     Files,
     Changes,
+    /// Commit history (`crate::history`).
+    History,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub struct SidePanel {
     pub files: Vec<FileEntry>,
     pub files_cursor: usize,
     pub changes_cursor: usize,
+    pub history: crate::history::History,
 }
 
 impl Default for SidePanel {
@@ -91,6 +94,7 @@ impl Default for SidePanel {
             files: Vec::new(),
             files_cursor: 0,
             changes_cursor: 0,
+            history: Default::default(),
         }
     }
 }
@@ -111,6 +115,7 @@ impl SidePanel {
         match self.view {
             SideView::Files => self.files.len(),
             SideView::Changes => self.changes().len(),
+            SideView::History => self.history.len(),
         }
     }
 
@@ -118,6 +123,7 @@ impl SidePanel {
         match self.view {
             SideView::Files => self.files_cursor,
             SideView::Changes => self.changes_cursor,
+            SideView::History => self.history.cursor,
         }
     }
 
@@ -130,6 +136,7 @@ impl SidePanel {
         match self.view {
             SideView::Files => self.files_cursor = next,
             SideView::Changes => self.changes_cursor = next,
+            SideView::History => self.history.cursor = next,
         }
     }
 
@@ -142,6 +149,7 @@ impl SidePanel {
         self.git = None;
         self.files_cursor = 0;
         self.changes_cursor = 0;
+        self.history.reset(Some(root));
         self.rebuild();
     }
 

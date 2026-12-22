@@ -144,6 +144,8 @@ pub enum Overlay {
     Markdown(Box<MdView>),
     /// Remove a clean worktree (or forget a missing one).
     ConfirmDeleteWs { repo: PathBuf, path: PathBuf, branch: String, delete_branch: bool, missing: bool },
+    /// Agents, bots and scheduled tasks (`crate::automate`).
+    Auto(Box<crate::automate::Screen>),
 }
 
 /// What `Overlay::Rename` renames.
@@ -325,6 +327,8 @@ pub struct App {
     pub tick: u64,
     pub quit: Option<QuitKind>,
     pub effects: Vec<Effect>,
+    /// Hand-added agents, bots and scheduled tasks.
+    pub auto: crate::automate::Auto,
     next_id: u64,
 }
 
@@ -367,6 +371,7 @@ impl App {
             tick: 0,
             quit: None,
             effects: Vec::new(),
+            auto: Default::default(),
             next_id,
         };
         app.show_project(project);
@@ -538,7 +543,8 @@ impl App {
                 | Overlay::Image { .. }
                 | Overlay::Markdown(_)
                 | Overlay::ConfirmDeleteWs { .. }
-                | Overlay::ConfirmRemoveProject { .. },
+                | Overlay::ConfirmRemoveProject { .. }
+                | Overlay::Auto(_),
                 _,
             ) => Ctx::Dialog,
             (Overlay::None, Mode::Terminal) => Ctx::Terminal { app_cursor, esc_exits: self.esc_exits() },
@@ -811,6 +817,7 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick += 1;
+        self.auto_tick();
         if let Some((_, at)) = &self.flash
             && self.tick.saturating_sub(*at) > FLASH_TICKS
         {
@@ -852,6 +859,7 @@ impl App {
     }
 
     pub fn on_exited(&mut self, id: &str, code: i32) {
+        self.auto_exited(id, code);
         let visible = self.active_tab().is_some_and(|t| t.id == id);
         if visible && self.mode == Mode::Terminal {
             self.mode = Mode::Navigation;
@@ -940,6 +948,7 @@ impl App {
             Action::Up => self.move_vertical(-1),
             Action::Down => self.move_vertical(1),
             Action::PrevTab if self.in_file_tree() => self.side.collapse(),
+            Action::PrevTab if self.focus == Focus::Side && self.side.view == SideView::History => self.side.history.collapse(),
             Action::NextTab if self.in_file_tree() => {
                 if self.side.selected_file().is_some_and(|e| e.is_dir && !e.expanded) {
                     self.side.toggle_dir();
@@ -1096,6 +1105,10 @@ impl App {
             Action::ShowSide(view) => {
                 self.layout.side_visible = true;
                 self.layout.zen = false;
+                if view == SideView::History {
+                    // Asked for again: read it fresh.
+                    self.side.history.reset(self.side.root.as_deref());
+                }
                 self.side.view = view;
                 self.focus = Focus::Side;
             }
@@ -1130,6 +1143,10 @@ impl App {
                 self.quit = Some(QuitKind::KillAll);
             }
             Action::CancelQuit => self.overlay = Overlay::None,
+            Action::Automation(pane) => self.open_automation(pane),
+            Action::RunBot(id) => {
+                self.run_bot_now(&id);
+            }
         }
     }
 
@@ -1303,6 +1320,7 @@ impl App {
                 }
                 self.overlay = Overlay::Markdown(v);
             }
+            Overlay::Auto(s) => self.auto_key(s, key),
             Overlay::Image { rel } => match key.code {
                 KeyCode::Char(' ') => self.effects.push(Effect::OpenDefault { rel }),
                 KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel }),
@@ -1379,6 +1397,7 @@ impl App {
             label: tr(en, es).into(),
             detail: (*key).into(),
         }));
+        out.extend(self.bot_entries());
         let editor = self.editor.clone();
         out.extend(files.into_iter().map(|f| Entry {
             label: f.to_string_lossy().into_owned(),
@@ -1669,6 +1688,7 @@ impl App {
                     }
                 }
                 SideView::Changes => self.diff_selected(),
+                SideView::History => self.history_activate(),
             }
             return;
         }
@@ -1909,6 +1929,7 @@ impl App {
                     self.overlay = Overlay::None;
                 }
                 self.commit_draft = TextInput::default();
+                self.side.history.reset(self.side.root.as_deref());
                 self.say(format!("commit {done}"));
             }
             Err(e) => match &mut self.overlay {
@@ -1944,6 +1965,7 @@ impl App {
             SideView::Files => self.side.selected_file().map(|e| (e.rel.clone(), e.is_dir)),
             // In the changes list Supr discards (new files go to the Trash).
             SideView::Changes => return self.change_op(None, FileAct::Discard),
+            SideView::History => return,
         };
         if let Some((rel, is_dir)) = target {
             self.overlay = Overlay::ConfirmTrash { rel, is_dir };
@@ -2078,6 +2100,7 @@ impl App {
             SideView::Changes => {
                 self.side.selected_change().map(|c| (PathBuf::from(&c.path), c.mark == GitMark::Deleted))
             }
+            SideView::History => self.history_selected_path(),
         }
     }
 
@@ -2109,6 +2132,11 @@ impl App {
     /// Switch to the tab of this kind in the workspace (restarting it if it
     /// ended), or create it.
     fn open_tab(&mut self, kind: TabKind, launch: Launch) {
+        self.open_tab_named(kind, launch, None)
+    }
+
+    /// `open_tab`, with the name a new tab gets (None: from its file).
+    pub(crate) fn open_tab_named(&mut self, kind: TabKind, launch: Launch, custom: Option<String>) {
         let existing = self.active_ws().tabs.iter().position(|t| t.kind == kind);
         match existing {
             Some(i) => {
@@ -2138,6 +2166,7 @@ impl App {
                     }
                     _ => "tab".into(),
                 };
+                let name = custom.unwrap_or(name);
                 self.focus = Focus::Tree;
                 self.create_tab(NewTab { name, kind, launch });
             }
@@ -2204,6 +2233,10 @@ const PALETTE_ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("sort projects by name", "ordenar proyectos por nombre", "", Action::SortProjects),
     ("show files", "ver archivos", "f", Action::ShowSide(SideView::Files)),
     ("show git changes", "ver cambios de git", "g", Action::ShowSide(SideView::Changes)),
+    ("show commit history", "ver historial de commits", "H", Action::ShowSide(SideView::History)),
+    ("agents: add or edit agent CLIs", "agentes: añadir o editar CLIs de agentes", "", Action::Automation(crate::automate::Pane::Agents)),
+    ("bots: agent + prompt, run on demand", "bots: agente + prompt, a demanda", "B", Action::Automation(crate::automate::Pane::Bots)),
+    ("automations: scheduled tasks", "automatizaciones: tareas programadas", "A", Action::Automation(crate::automate::Pane::Tasks)),
     ("show or hide right panel", "mostrar u ocultar panel derecho", "b", Action::ToggleSide),
     ("zen mode", "modo zen", "z", Action::ToggleZen),
     ("tab history", "historial de la tab", "PgUp", Action::EnterScroll(ScrollCmd::Lines(0))),

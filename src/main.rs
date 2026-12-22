@@ -1,4 +1,4 @@
-use deck::{agents, app, client, config, daemon, files, git, hooks, i18n, input, model, mouse, protocol, scm, side, state, term, trash, ui, usage, vimrc, trf};
+use deck::{agents, app, automation, client, config, daemon, files, git, hooks, i18n, input, model, mouse, protocol, scm, side, state, term, trash, ui, usage, vimrc, trf};
 use deck::base64;
 
 use std::collections::HashSet;
@@ -39,6 +39,12 @@ enum AppEvent {
     FilesCopied(Result<Vec<String>, String>),
     /// Next frame of the video being played (`video` tells which one).
     VideoFrame { video: u64, png: PathBuf },
+    /// A page of commit history (`skip` commits in).
+    HistoryPage { root: PathBuf, skip: usize, result: Result<serde_json::Value, String> },
+    /// The files of one commit.
+    CommitFiles { root: PathBuf, hash: String, result: Result<serde_json::Value, String> },
+    /// The models an agent program can use (for the bot form).
+    Models { agent: String, result: Result<Vec<(String, String)>, String> },
 }
 
 /// Longest wait for a model to write a commit message.
@@ -198,7 +204,13 @@ struct Ui {
     hits: Hits,
     /// Time and cell of the last left click, for double clicks.
     last_click: Option<(Instant, u16, u16)>,
+    /// Held while this deck runs the scheduled tasks (one instance does).
+    sched_lock: Option<automation::SchedulerLock>,
+    last_sched: Option<Instant>,
 }
+
+/// How often due scheduled tasks are looked for.
+const SCHED_EVERY: Duration = Duration::from_secs(30);
 
 /// Two clicks on one cell within this time are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -312,6 +324,11 @@ impl Ui {
         app.vimrc = vimrc::for_editor(&config.editor, &dir, home.as_deref()).ok().flatten();
         let deck = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("deck"));
         let claude_settings = hooks::write_claude_settings(&dir, &deck).ok();
+        app.auto.dir = Some(dir.clone());
+        app.auto.claude_settings = claude_settings.clone();
+        app.auto.deck = deck.clone();
+        app.auto.base_templates = app.templates.clone();
+        app.refresh_templates();
         if !client.has_agents() {
             app.say(tr(
                 "the daemon is from an older version: no agent status until `deck kill-server`",
@@ -353,6 +370,8 @@ impl Ui {
             last_git: Instant::now(),
             hits: Hits::default(),
             last_click: None,
+            sched_lock: None,
+            last_sched: None,
         })
     }
 
@@ -573,6 +592,51 @@ impl Ui {
         if changed || (self.app.side_shown() && self.last_git.elapsed() >= GIT_EVERY) {
             self.refresh_git();
         }
+        if self.app.side_shown() && self.app.side.view == side::SideView::History {
+            self.load_history(&root);
+        }
+    }
+
+    /// Every 30 s, once the daemon answered: run due tasks if this deck
+    /// holds the scheduler lock (another deck or the app may).
+    fn scheduler(&mut self) {
+        if self.daemon_sessions.is_none() || self.last_sched.is_some_and(|t| t.elapsed() < SCHED_EVERY) {
+            return;
+        }
+        self.last_sched = Some(Instant::now());
+        if automation::hold_lock(&self.config_dir, &mut self.sched_lock) {
+            self.app.run_due(deck::cron::now());
+        }
+    }
+
+    /// Read the models the bot form asks for, off the UI thread.
+    fn read_models(&mut self) {
+        for agent in std::mem::take(&mut self.app.auto.models_want) {
+            let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { continue };
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = deck::models::agent_models(&agent, &home);
+                let _ = tx.send(AppEvent::Models { agent, result });
+            });
+        }
+    }
+
+    /// Read what the history view asks for, off the UI thread.
+    fn load_history(&mut self, root: &Path) {
+        if let Some((root, skip)) = self.app.side.history.want(root) {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = scm::log(&root, skip, deck::history::PAGE).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(AppEvent::HistoryPage { root, skip, result });
+            });
+        }
+        if let Some((root, hash)) = self.app.side.history.want_files() {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = scm::commit_files(&root, &hash).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(AppEvent::CommitFiles { root, hash, result });
+            });
+        }
     }
 
     fn refresh_git(&mut self) {
@@ -609,7 +673,7 @@ impl Ui {
             Request::Attach { id: id.to_string() }
         } else {
             let launch = Launcher { socket: &self.socket, claude_settings: self.claude_settings.as_deref(), deck: &self.deck };
-            let Some((spec, resumed)) = spawn_spec(&self.app, id, &launch) else { return Ok(()) };
+            let Some((spec, resumed)) = spawn_spec(&mut self.app, id, &launch) else { return Ok(()) };
             if let Some(t) = self.app.tab_mut(id) {
                 t.resumed = resumed;
             }
@@ -651,6 +715,11 @@ impl Ui {
             if last_tick.elapsed() >= TICK {
                 self.app.on_tick();
                 last_tick = Instant::now();
+                self.scheduler();
+                self.read_models();
+                for effect in std::mem::take(&mut self.app.effects) {
+                    self.effect(effect)?;
+                }
             }
         }
     }
@@ -703,6 +772,9 @@ impl Ui {
                 }
             }
             AppEvent::Git(GitDone::Status { root, result }) => self.app.side.set_git(&root, result),
+            AppEvent::Models { agent, result } => self.app.models_arrived(&agent, result),
+            AppEvent::HistoryPage { root, skip, result } => self.app.side.history.loaded(&root, skip, result),
+            AppEvent::CommitFiles { root, hash, result } => self.app.side.history.files_loaded(&root, &hash, result),
             AppEvent::Git(GitDone::Generated { id, result }) => self.app.commit_generated(id, result),
             AppEvent::Git(GitDone::Committed { result }) => self.app.committed(result),
             AppEvent::Git(GitDone::Op { result }) => self.app.git_done(result),
@@ -1000,9 +1072,15 @@ struct Launcher<'a> {
     deck: &'a Path,
 }
 
-fn spawn_spec(app: &App, id: &str, l: &Launcher) -> Option<(SpawnSpec, bool)> {
+fn spawn_spec(app: &mut App, id: &str, l: &Launcher) -> Option<(SpawnSpec, bool)> {
+    // A bot's first start carries its prompt; the tab keeps it without.
+    let first = app.auto.first_launch.remove(id);
     let (ws, tab) = app.find_tab(id)?;
-    Some(hooks::spawn_spec(ws, tab, l.socket, l.claude_settings, l.deck))
+    let tab = match first {
+        Some(launch) => model::Tab { launch, ..tab.clone() },
+        None => tab.clone(),
+    };
+    Some(hooks::spawn_spec(ws, &tab, l.socket, l.claude_settings, l.deck))
 }
 
 /// `deck keys`: show the raw bytes the terminal sends for each key, with the

@@ -26,6 +26,9 @@ use crate::{Backend, Res};
 #[derive(Default)]
 pub struct Automation {
     lock: Mutex<()>,
+    /// The scheduler lock, once this app holds it: only its holder (this
+    /// app or a deck TUI) runs due tasks.
+    runner: Mutex<Option<auto::SchedulerLock>>,
 }
 
 fn bot_start(b: &Backend, bot: &Bot) -> Res<Start> {
@@ -70,12 +73,16 @@ fn run_schedule(app: &AppHandle, s: &Schedule, manual: bool) -> Run {
     run
 }
 
-/// Run what is due; `start`: first look after the app opened.
-fn tick(app: &AppHandle, start: bool) {
+/// Run what is due, if this app holds the scheduler lock. Returns whether
+/// it does; `start`: first look since it took the lock.
+fn tick(app: &AppHandle, start: bool) -> bool {
     let b = app.state::<Backend>();
     let a = app.state::<Automation>();
+    if !auto::hold_lock(&b.config_dir, &mut a.runner.lock().unwrap()) {
+        return false;
+    }
     let _g = a.lock.lock().unwrap();
-    let Ok(mut list) = load_schedules(&b.config_dir) else { return };
+    let Ok(mut list) = load_schedules(&b.config_dir) else { return true };
     let before = list.clone();
     let t = now();
     for i in due(&mut list, t, start) {
@@ -87,6 +94,7 @@ fn tick(app: &AppHandle, start: bool) {
         let _ = app.emit("schedules", ());
         let _ = app.emit("sessions", ());
     }
+    true
 }
 
 /// The scheduler thread.
@@ -94,10 +102,11 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         // Let the daemon connection settle first.
         std::thread::sleep(Duration::from_secs(3));
-        tick(&app, true);
+        // Missed runs are handled on the first look as the holder.
+        let mut held = tick(&app, true);
         loop {
             std::thread::sleep(Duration::from_secs(30));
-            tick(&app, false);
+            held |= tick(&app, !held);
         }
     });
 }

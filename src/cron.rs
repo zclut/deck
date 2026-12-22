@@ -208,6 +208,11 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Unix seconds as local wall-clock time.
+pub fn local(t: i64) -> Civil {
+    to_local(t)
+}
+
 fn to_local(t: i64) -> Civil {
     // SAFETY: localtime_r only writes the tm we pass.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
