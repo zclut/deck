@@ -17,6 +17,7 @@ import { setCtx } from "./ext";
 import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntries, openAgentsEditor } from "./integrations";
 import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
+import { initNewWorkspace, openNewWorkspace } from "./newws";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // ── types from the backend ──────────────────────────────────────────────
@@ -237,6 +238,13 @@ function renderTree() {
       for (const f of p.folders) {
         const fr = el("div", "row folder");
         fr.append(el("span", "ico", "▤"), el("span", "grow", f.name));
+        const nw = el("button", "row-btn", "+");
+        nw.title = "Nuevo workspace (rama) en esta carpeta";
+        nw.onclick = (e) => {
+          e.stopPropagation();
+          openNewWorkspace(f.path);
+        };
+        fr.append(nw);
         fr.title = f.path;
         box.append(fr);
         for (const w of f.workspaces) {
@@ -1334,6 +1342,21 @@ async function addFolder(project: number) {
 }
 $("add-project").onclick = () => addProject();
 
+initNewWorkspace({
+  folders: () => tree.projects.flatMap((p) => p.folders.map((f) => ({ label: p.folders.length > 1 ? `${p.name} / ${f.name}` : p.name, repo: f.path }))),
+  defaultRepo: () => allWs().find((x) => x.w.path === activeWs)?.f.path ?? null,
+  toast,
+  created: async (ws, tab) => {
+    await reload();
+    selectWs(ws);
+    if (tab) {
+      activeTab = tab;
+      renderTabs();
+    }
+    toast("Workspace listo");
+  },
+});
+
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
   e.preventDefault();
@@ -1495,6 +1518,7 @@ function cycleTab(d: number) {
 registerAction({ id: "app.settings", label: "Abrir ajustes", group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
 registerAction({ id: "app.quickOpen", label: "Abrir fichero por nombre", group: "General", keys: ["cmd+p"], run: () => openQuick() });
 registerAction({ id: "app.palette", label: "Ir a workspace o tab", group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
+registerAction({ id: "ws.new", label: "Nuevo workspace (rama)", group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
 registerAction({ id: "tab.new", label: "Nueva tab", group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
 registerAction({
   id: "tab.close",

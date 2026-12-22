@@ -91,9 +91,9 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .lsec .auto-body { padding: 0; }
 .lsec .auto-item { padding: 4px 10px; }
 .lsec .auto-sub { display: none; }
-.project-name .row-btn { opacity: 0; width: 20px; height: 18px; padding: 0; display: grid; place-items: center; font-size: 15px; color: var(--text-3); }
-.project-name:hover .row-btn { opacity: 1; }
-.project-name .row-btn:hover { color: var(--text); background: var(--bg-3); }
+.folder .row-btn, .project-name .row-btn { opacity: 0; width: 20px; height: 18px; padding: 0; display: grid; place-items: center; font-size: 15px; color: var(--text-3); }
+.project-name:hover .row-btn, .folder:hover .row-btn { opacity: 1; }
+.folder .row-btn:hover, .project-name .row-btn:hover { color: var(--text); background: var(--bg-3); }
 .auto-page { max-width: 760px; margin: 0 auto; padding: 18px 20px; display: flex; flex-direction: column; min-height: 100%; }
 .auto-page .pane-head { font-size: 13px; padding-left: 4px; }
 .menu-empty { padding: 8px 12px 6px; font-size: 12px; color: var(--text-3); }
