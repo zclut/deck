@@ -106,7 +106,6 @@ textarea { resize: vertical; }
 #side-grip:hover, #side-grip.drag { background: var(--accent); opacity: .5; }
 #side .seg { padding: 0 8px; }
 .pane { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-#changes-pane { gap: 8px; padding: 0 8px 8px; }
 .pane-head { display: flex; align-items: center; gap: 2px; padding: 2px 6px 4px 14px; font-size: 11px; font-weight: 600;
   color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
 .pane-head .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -157,19 +156,6 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .finder .sep { font-size: 11px; color: var(--text-3); padding: 6px 10px 2px; }
 .seg { display: flex; gap: 2px; }
 .seg button { flex: 1; font-size: 12px; }
-#changes { flex: 1; overflow-y: auto; min-height: 0; }
-.sec { font-size: 11px; color: var(--text-3); padding: 8px 6px 2px; }
-.change { display: flex; gap: 8px; align-items: center; padding: 3px 6px; border-radius: 5px; font-size: 12px; }
-.change:hover { background: var(--bg-2); }
-.change .m { font: 600 11px var(--mono); width: 12px; }
-.m.M { color: var(--warn); } .m.A, .m.U { color: var(--ok); } .m.D, .m.C { color: var(--err); } .m.R { color: var(--accent); }
-.change .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.change .st { font: 11px var(--mono); color: var(--text-3); }
-.change .st .a { color: var(--ok); } .change .st .r { color: var(--err); }
-.change input { width: auto; margin: 0; }
-.commit { display: flex; flex-direction: column; gap: 6px; }
-.check { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--text-2); }
-.check input { width: auto; }
 
 /* board view */
 #board-view { padding: 14px; overflow-y: auto; min-height: 0; position: relative; }

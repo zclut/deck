@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod scm_cmds;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -685,7 +687,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, select_tab, git_status, stage, commit,
-            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect
+            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            scm_cmds::scm_status, scm_cmds::scm_stage, scm_cmds::scm_unstage, scm_cmds::scm_stage_all,
+            scm_cmds::scm_unstage_all, scm_cmds::scm_discard, scm_cmds::scm_commit, scm_cmds::scm_models,
+            scm_cmds::scm_generate, scm_cmds::scm_pull, scm_cmds::scm_push, scm_cmds::scm_sync, scm_cmds::scm_fetch,
+            scm_cmds::scm_diff, scm_cmds::scm_branches, scm_cmds::scm_checkout
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deck");
