@@ -215,9 +215,14 @@ function toast(msg: unknown) {
   toastTimer = window.setTimeout(() => (t.hidden = true), 3500);
 }
 
-function confirmBox(text: string, yes = t("Close", "Cerrar")): Promise<boolean> {
+function confirmBox(text: string, yes = t("Close", "Cerrar"), extra?: HTMLElement): Promise<boolean> {
   return new Promise((resolve) => {
     $("confirm-text").textContent = text;
+    $("confirm").querySelector(".confirm-extra")?.remove();
+    if (extra) {
+      extra.classList.add("confirm-extra");
+      $("confirm-text").after(extra);
+    }
     $("confirm-yes").textContent = yes;
     $("confirm-wrap").hidden = false;
     const done = (v: boolean) => {
@@ -293,6 +298,11 @@ function renderTree() {
           else if (states.includes("working")) r.append(el("span", "dot working"));
           else if (running.length) r.append(el("span", "muted", String(running.length)));
           r.onclick = () => selectWs(w.path);
+          r.append(moreBtn((x, y) => wsMenu(x, y, f.path, w)));
+          r.oncontextmenu = (e) => {
+            e.preventDefault();
+            wsMenu(e.clientX, e.clientY, f.path, w);
+          };
           box.append(r);
           // Every workspace with a console open shows its tabs, the open one too.
           if (running.length) {
@@ -378,6 +388,57 @@ function renameInline(row: HTMLElement, current: string, save: (name: string) =>
     else if (e.key === "Escape") finish(false);
   };
   input.onblur = () => finish(true);
+}
+
+function wsMenu(x: number, y: number, repo: string, w: WsInfo) {
+  popMenu(x, y, [
+    [t("Show in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: w.path }).catch(toast)],
+    [t("Copy path", "Copiar ruta"), () => copy(w.path)],
+    ...(w.worktree ? [null, [t("Delete workspace…", "Eliminar workspace…"), () => deleteWs(repo, w), "danger"] as [string, () => void, string]] : []),
+  ]);
+}
+
+/// Delete a worktree workspace, like the TUI's X: never with uncommitted
+/// changes; its branch only if asked and merged.
+async function deleteWs(repo: string, w: WsInfo) {
+  let info: { missing: boolean; changes: number; first: string | null };
+  try {
+    info = await invoke("workspace_check", { path: w.path });
+  } catch (e) {
+    return toast(e);
+  }
+  if (info.changes) {
+    return toast(
+      t(
+        `${w.branch} has ${info.changes} uncommitted change(s) (${info.first}…): not deleting it`,
+        `${w.branch} tiene ${info.changes} cambio(s) sin commit (${info.first}…): no lo borro`,
+      ),
+    );
+  }
+  let extra: HTMLElement | undefined;
+  let alsoBranch: HTMLInputElement | undefined;
+  if (!info.missing && w.branch) {
+    extra = el("label", "confirm-check");
+    alsoBranch = el("input") as HTMLInputElement;
+    alsoBranch.type = "checkbox";
+    extra.append(alsoBranch, el("span", "", t(`Also delete branch ${w.branch} (only if merged)`, `Borrar también la rama ${w.branch} (solo si está integrada)`)));
+  }
+  const alive = w.tabs.filter((x) => x.status === "running").length;
+  const text = info.missing
+    ? t(`The folder of ${w.branch} is gone. Remove it from the list?`, `La carpeta de ${w.branch} ya no existe. ¿Quitarlo de la lista?`)
+    : t(
+        `Delete the workspace ${w.branch}? Its folder ${w.path} is removed (it has no uncommitted changes).`,
+        `¿Eliminar el workspace ${w.branch}? Se borra su carpeta ${w.path} (no tiene cambios sin commit).`,
+      ) + (alive ? t(` ${alive} open console(s) will close.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "");
+  if (!(await confirmBox(text, t("Delete", "Eliminar"), extra))) return;
+  try {
+    const msg = await invoke<string>("workspace_delete", { repo, path: w.path, branch: alsoBranch?.checked ? w.branch : null });
+    if (activeWs === w.path) activeWs = null;
+    await reload();
+    toast(msg);
+  } catch (e) {
+    toast(e);
+  }
 }
 
 function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {

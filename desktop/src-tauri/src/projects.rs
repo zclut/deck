@@ -6,6 +6,8 @@ use std::process::Command;
 use deck::i18n::tr;
 use deck::model::Project;
 use deck::state;
+use deck::trf;
+use serde_json::Value;
 use tauri::State;
 
 use crate::{Backend, Res, err};
@@ -150,4 +152,48 @@ pub fn folder_remove(b: State<Backend>, project: usize, folder: usize) -> Res<()
         crate::kill_tab(&b, &t.id)?;
     }
     b.save(&projects, active)
+}
+
+/// Before deleting the worktree at `path`: its branch, whether it is gone
+/// from disk, and its uncommitted changes (deck never deletes those).
+#[tauri::command]
+pub async fn workspace_check(path: PathBuf) -> Res<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let missing = !path.exists();
+        let changes = if missing { vec![] } else { deck::git::changes(&path).map_err(|e| format!("{e:#}"))? };
+        Ok(serde_json::json!({ "missing": missing, "changes": changes.len(), "first": changes.first().map(|c| c.get(3..).unwrap_or(c).to_string()) }))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Delete the worktree at `path` of `repo` (refused if it has uncommitted
+/// changes), and its branch too if asked and merged (`git branch -d`).
+/// Its consoles stop and it leaves the sidebar. Returns what was done.
+#[tauri::command]
+pub async fn workspace_delete(b: State<'_, Backend>, repo: PathBuf, path: PathBuf, branch: Option<String>) -> Res<String> {
+    let (r, p) = (repo.clone(), path.clone());
+    let msg = tauri::async_runtime::spawn_blocking(move || -> Res<String> {
+        deck::git::remove_worktree(&r, &p).map_err(|e| format!("{e:#}"))?;
+        Ok(match branch {
+            Some(b) => match deck::git::delete_branch(&r, &b) {
+                Ok(()) => trf!("workspace and branch {b} deleted", "workspace y rama {b} borrados"),
+                Err(e) => trf!("workspace deleted; branch {b} stays: {e:#}", "workspace borrado; la rama {b} se queda: {e:#}"),
+            },
+            None => tr("workspace deleted", "workspace borrado").to_string(),
+        })
+    })
+    .await
+    .map_err(err)??;
+    let (mut projects, active) = b.load()?;
+    for f in projects.iter_mut().flat_map(|p| &mut p.folders) {
+        if let Some(i) = f.workspaces.iter().position(|w| w.path == path) {
+            let ws = f.workspaces.remove(i);
+            for t in &ws.tabs {
+                crate::kill_tab(&b, &t.id)?;
+            }
+        }
+    }
+    b.save(&projects, active)?;
+    Ok(msg)
 }

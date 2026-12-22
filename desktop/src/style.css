@@ -377,3 +377,5 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .lang-opt.on .dot { border: 4px solid var(--accent); }
 .lang-opt .nm { color: var(--text); }
 .lang-opt .hint { color: var(--text-3); font-size: 12px; margin-left: auto; }
+.confirm-check { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.confirm-check input { width: auto; min-height: 0; margin: 0; accent-color: var(--accent); }

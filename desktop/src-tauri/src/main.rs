@@ -816,6 +816,7 @@ fn main() {
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_remove,
             projects::folder_rename, projects::folder_remove,
+            projects::workspace_check, projects::workspace_delete,
             models::agent_models,
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
