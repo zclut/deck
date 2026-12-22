@@ -17,6 +17,7 @@ import { setCtx } from "./ext";
 import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntries, openAgentsEditor } from "./integrations";
 import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
+import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -42,7 +43,7 @@ interface WsInfo {
 interface FolderInfo { name: string; path: string; workspaces: WsInfo[] }
 interface ProjectInfo { name: string; collapsed: boolean; folders: FolderInfo[] }
 interface Tree { projects: ProjectInfo[]; active: number; templates: { label: string; kind: string }[] }
-interface Change { section: string; path: string; mark: string; added: number | null; removed: number | null }
+interface Change { section: string; path: string; orig: string | null; mark: string; added: number | null; removed: number | null }
 
 // ── state ───────────────────────────────────────────────────────────────
 
@@ -279,7 +280,7 @@ function renderTabs() {
   if (activeTab && !tabs.some((t) => t.id === activeTab)) activeTab = null;
   if (!activeTab && tabs.length) activeTab = tabs[Math.min(w!.activeTab, tabs.length - 1)].id;
   tabs.forEach((t, i) => {
-    const b = el("div", "tab" + (t.id === activeTab ? " on" : ""));
+    const b = el("div", "tab" + (t.id === activeTab && !diffActive() ? " on" : ""));
     b.title = `${t.name}  ⌘${i + 1}`;
     const x = el("span", "x", "✕");
     x.onclick = (e) => {
@@ -308,7 +309,8 @@ function renderTabs() {
     bar.append(b);
   }
   if (activePage) bar.querySelectorAll(".tab:not(.page)").forEach((b) => b.classList.remove("on"));
-  $("term-empty").hidden = tabs.length > 0 || !!activePage;
+  diffTabs(bar);
+  $("term-empty").hidden = tabs.length > 0 || !!activePage || diffActive();
   const file = tabs.find((t) => t.id === activeTab)?.file;
   if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
@@ -328,6 +330,7 @@ function middleClose(tab: HTMLElement, close: () => void) {
 }
 
 function showTab(id: string) {
+  leaveDiff();
   activeTab = id;
   activePage = null;
   invoke("select_tab", { id }).catch(() => {});
@@ -380,7 +383,7 @@ function showTerm() {
     );
     bar.classList.add("show");
   }
-  t.term.focus();
+  if (!diffActive()) t.term.focus();
 }
 
 function restart(id: string) {
@@ -494,89 +497,35 @@ $("new-tab").onclick = (e) => {
 
 // ── side panel: changes + files ─────────────────────────────────────────
 
-const SECTIONS: [string, string][] = [
-  ["conflicts", "Conflictos"],
-  ["staged", "Preparados"],
-  ["unstaged", "Cambios"],
-  ["untracked", "Nuevos"],
-];
 let changes: Change[] = [];
 let gitInfo = { ws: "", branch: "", ahead: 0, behind: 0 };
 
+// The Source Control view and the diff editor live in scm.ts.
+initScm({
+  ws: () => activeWs,
+  toast,
+  confirm: confirmBox,
+  openPath: (rel) => openPath(rel),
+  fileIcon,
+  onChanges: (list) => {
+    changes = list;
+    $("changes-count").textContent = changes.length ? String(changes.length) : "";
+    if (!$("explorer-pane").hidden && filesFor === activeWs) renderExplorer();
+  },
+  renderTabs: () => {
+    if (diffActive()) activePage = null;
+    renderTabs();
+  },
+  onBranch: (b) => {
+    gitInfo = b && activeWs ? { ws: activeWs, ...b } : { ws: activeWs ?? "", branch: "", ahead: 0, behind: 0 };
+    updateStatus();
+  },
+});
+
 async function refreshGit() {
-  const ws = activeWs;
-  if (!ws) return;
-  try {
-    const s = await invoke<{ branch: string; ahead: number; behind: number; changes: Change[] }>("git_status", { path: ws });
-    if (ws !== activeWs) return;
-    changes = s.changes;
-    gitInfo = { ws, branch: s.branch, ahead: s.ahead, behind: s.behind };
-    const ab = [s.ahead ? `↑${s.ahead}` : "", s.behind ? `↓${s.behind}` : ""].join(" ").trim();
-    $("branch-line").textContent = `⎇ ${s.branch} ${ab}`;
-  } catch {
-    changes = [];
-    gitInfo = { ws, branch: "", ahead: 0, behind: 0 };
-    $("branch-line").textContent = "sin git";
-  }
-  updateStatus();
-  renderChanges();
-  if (!$("explorer-pane").hidden && filesFor === activeWs) renderExplorer();
-}
-
-function renderChanges() {
-  const box = $("changes");
-  box.replaceChildren();
-  $("changes-count").textContent = changes.length ? String(changes.length) : "";
-  for (const [key, title] of SECTIONS) {
-    const list = changes.filter((c) => c.section === key);
-    if (!list.length) continue;
-    box.append(el("div", "sec", `${title} · ${list.length}`));
-    for (const c of list) {
-      const r = el("div", "change");
-      const cb = el("input") as HTMLInputElement;
-      cb.type = "checkbox";
-      cb.checked = key === "staged";
-      cb.title = cb.checked ? "Quitar del commit" : "Preparar para commit";
-      cb.onchange = () => stage([c.path], cb.checked);
-      const st = el("span", "st");
-      if (c.added != null) st.append(el("span", "a", `+${c.added}`), " ", el("span", "r", `−${c.removed ?? 0}`));
-      r.append(cb, el("span", `m ${c.mark}`, c.mark), el("span", "n", c.path), st);
-      r.onclick = (e) => {
-        if (e.target !== cb) openPath(c.path);
-      };
-      box.append(r);
-    }
-  }
-  if (!changes.length) box.append(el("div", "sec", "Sin cambios"));
-  const staged = changes.some((c) => c.section === "staged");
-  ($("commit-all") as HTMLInputElement).checked ||= !staged && changes.length > 0;
-}
-
-async function stage(files: string[], on: boolean) {
   if (!activeWs) return;
-  try {
-    await invoke("stage", { path: activeWs, files, on });
-  } catch (e) {
-    toast(e);
-  }
-  refreshGit();
+  await refreshScm();
 }
-
-$("commit-btn").onclick = async () => {
-  const msg = ($("commit-msg") as HTMLTextAreaElement).value.trim();
-  if (!msg) return toast("Escribe el mensaje del commit");
-  if (!activeWs) return;
-  try {
-    const all = ($("commit-all") as HTMLInputElement).checked;
-    const line = await invoke<string>("commit", { path: activeWs, message: msg, all });
-    ($("commit-msg") as HTMLTextAreaElement).value = "";
-    ($("commit-all") as HTMLInputElement).checked = false;
-    toast(`Commit ${line}`);
-  } catch (e) {
-    toast(e);
-  }
-  refreshGit();
-};
 
 // ── files: explorer, search, quick open (like VS Code) ──────────────────
 
@@ -1115,6 +1064,8 @@ function drawSide() {
     if (pane) pane.hidden = d.id !== curSide;
   }
   $("side-head").textContent = sideViews().find((d) => d.id === curSide)?.title ?? "";
+  // These panes draw their own header (with actions), like VS Code's.
+  $("side-head").hidden = ["changes", "bots", "tasks"].includes(curSide);
   renderActivityBar($("activity"), sideHidden() ? null : curSide, (id) => (id === curSide && !sideHidden() ? toggleSide() : sideView(id)));
 }
 
@@ -1191,6 +1142,7 @@ const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLEl
 };
 
 function openPage(id: string) {
+  leaveDiff();
   if (!openPages.includes(id)) openPages.push(id);
   activePage = id;
   renderTabs();
@@ -1301,7 +1253,7 @@ registerAction({
   label: "Cerrar tab",
   group: "Tabs",
   keys: ["cmd+w"],
-  run: () => (activePage ? closePage(activePage) : activeTab && closeTab(activeTab)),
+  run: () => closeActiveDiff() || (activePage ? closePage(activePage) : activeTab && closeTab(activeTab)),
 });
 registerAction({ id: "tab.next", label: "Tab siguiente", group: "Tabs", keys: ["cmd+shift+]"], run: () => cycleTab(1) });
 registerAction({ id: "tab.prev", label: "Tab anterior", group: "Tabs", keys: ["cmd+shift+["], run: () => cycleTab(-1) });
