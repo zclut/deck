@@ -50,15 +50,21 @@ Running several agents at once usually means a dozen terminal tabs, a few worktr
 
 ## Install
 
-Deck is a single Rust binary. You need a recent stable Rust toolchain (edition 2024) and `git`.
+On macOS or Linux, one line:
 
 ```bash
-git clone https://github.com/zclut/deck.git
-cd deck
-cargo install --path .
+curl -fsSL https://raw.githubusercontent.com/zclut/deck/main/install.sh | sh
 ```
 
-This puts `deck` in `~/.cargo/bin`, which should be on your `PATH`. Then run it from anywhere:
+It downloads the binary for your system from the latest release, checks its checksum and puts it in `~/.local/bin`. Set `DECK_INSTALL_DIR` to install elsewhere or `DECK_VERSION=v0.1.0` for a specific release. Run the same line again to update, then restart the daemon with `deck kill-server`.
+
+Or build it with Cargo (Rust 1.88+):
+
+```bash
+cargo install --git https://github.com/zclut/deck
+```
+
+Then run it from anywhere:
 
 ```bash
 deck
@@ -70,7 +76,7 @@ To uninstall:
 
 ```bash
 deck kill-server        # stops the daemon and every process it runs
-cargo uninstall deck
+rm ~/.local/bin/deck    # or: cargo uninstall deck
 rm -rf ~/.config/deck   # optional: your projects and settings
 ```
 
@@ -157,6 +163,9 @@ deck keys          # show the raw bytes your terminal sends per key
 ```bash
 cargo test                    # unit tests (git, worktrees, palette, UI hit map…)
 cargo clippy --all-targets
+
+# releases: push a tag and GitHub Actions publishes the binaries
+git tag v0.1.0 && git push origin v0.1.0
 
 # regenerate the README screenshots and GIF (needs Pillow + JetBrainsMono Nerd Font)
 DECK_SHOTS=docs/frames cargo test shots -- --ignored
