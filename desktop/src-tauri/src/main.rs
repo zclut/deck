@@ -123,25 +123,47 @@ fn login_shell() -> String {
 
 /// The `deck` command line binary: it runs the daemon and the agent hooks.
 fn find_deck() -> Res<PathBuf> {
-    if let Some(p) = std::env::var_os("DECK_BIN") {
-        return Ok(PathBuf::from(p));
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
+    lookup_deck(
+        std::env::var_os("DECK_BIN"),
+        exe_dir.as_deref(),
+        std::env::var_os("PATH"),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .ok_or_else(|| tr("deck not found: reinstall Deck.app, install the deck CLI (curl …/install.sh | sh) or set DECK_BIN", "no se encuentra deck: reinstala Deck.app, instala el CLI deck (curl …/install.sh | sh) o define DECK_BIN").into())
+}
+
+/// Name of the bundled `deck` next to the app's executable
+/// (Contents/MacOS/deck-desktop). Not `deck`: on a case-insensitive disk
+/// that would clash with an executable named after the app (`Deck`).
+const SIDECAR: &str = "deck-cli";
+
+/// Where `deck` is, in order: `$DECK_BIN`; the copy bundled with the app
+/// (`Contents/MacOS/deck-cli`, next to `target/debug/deck-desktop` in
+/// development), so the app works without the CLI installed; then `deck`
+/// on `PATH` and the usual install folders.
+fn lookup_deck(env_bin: Option<std::ffi::OsString>, exe_dir: Option<&std::path::Path>, path: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = env_bin.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
     }
-    // Not the app's own folder: on a case-insensitive disk "deck" there is
-    // the app itself (Deck.app/Contents/MacOS/Deck).
+    if let Some(p) = exe_dir.map(|d| d.join(SIDECAR)).filter(|p| p.is_file()) {
+        return Some(p);
+    }
     let mut dirs: Vec<PathBuf> = vec![];
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = path {
         dirs.extend(std::env::split_paths(&path));
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = home {
         dirs.push(home.join(".cargo/bin"));
         dirs.push(home.join(".local/bin"));
     }
     dirs.push("/opt/homebrew/bin".into());
     dirs.push("/usr/local/bin".into());
+    // Never the app's own folder: there "deck" could be the app itself.
     dirs.into_iter()
+        .filter(|d| Some(d.as_path()) != exe_dir)
         .map(|d| d.join("deck"))
         .find(|p| p.is_file())
-        .ok_or_else(|| tr("deck not found: install it (curl …/install.sh | sh) or set DECK_BIN", "no se encuentra deck: instálalo (curl …/install.sh | sh) o define DECK_BIN").into())
 }
 
 // ── JSON for the web view ────────────────────────────────────────────────
@@ -561,6 +583,31 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[0].path.as_str(), hits[0].line, hits[0].text.as_str()), ("src/a.rs", 12, "let x = a:b;"));
         assert_eq!((hits[1].path.as_str(), hits[1].line, hits[1].text.as_str()), ("b c.txt", 3, "hola: mundo"));
+    }
+
+    #[test]
+    fn deck_lookup_order() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("deck-lookup-{}-{stamp}", std::process::id()));
+        let (app, bin) = (root.join("Deck.app/Contents/MacOS"), root.join("bin"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("deck"), "").unwrap();
+        // The app's own executable: "deck" there must never be taken.
+        std::fs::write(app.join("Deck"), "").unwrap();
+        let path = Some(std::env::join_paths([&app, &bin]).unwrap());
+        let home = Some(root.join("home"));
+        let find = |env: Option<&str>| lookup_deck(env.map(Into::into), Some(&app), path.clone(), home.clone());
+
+        // No sidecar: deck on PATH, skipping the app's folder.
+        assert_eq!(find(None), Some(bin.join("deck")));
+        // The bundled sidecar wins over PATH.
+        std::fs::write(app.join(SIDECAR), "").unwrap();
+        assert_eq!(find(None), Some(app.join(SIDECAR)));
+        // $DECK_BIN wins over everything; empty is unset.
+        assert_eq!(find(Some("/x/deck")), Some(PathBuf::from("/x/deck")));
+        assert_eq!(find(Some("")), Some(app.join(SIDECAR)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 
