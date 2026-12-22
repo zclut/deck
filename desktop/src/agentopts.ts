@@ -27,7 +27,22 @@ interface Spec {
 const SPECS: Record<string, Spec> = {
   claude: {
     choices: [
-      { label: "Modelo", flag: "--model", custom: true, values: [["", "Por defecto"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]] },
+      {
+        label: "Modelo",
+        flag: "--model",
+        custom: true,
+        values: [
+          ["", "Por defecto"],
+          ["claude-opus-5-6", "Opus 5.6"],
+          ["claude-sonnet-5-6", "Sonnet 5.6"],
+          ["claude-haiku-5-5", "Haiku 5.5"],
+          ["claude-fable-5-2", "Fable 5.2"],
+          ["opus", "Opus (siempre la última)"],
+          ["sonnet", "Sonnet (siempre la última)"],
+          ["haiku", "Haiku (siempre la última)"],
+        ],
+        hint: "Las versiones fijas no cambian solas; «siempre la última» usa la versión más nueva de esa familia.",
+      },
       {
         label: "Permisos",
         flag: "--permission-mode",
@@ -222,7 +237,20 @@ export function argsEditor(command: string, args: string, change: (args: string)
 
 function row(label: string, input: HTMLElement, hint = ""): HTMLElement {
   const r = el("div", "f-row");
-  r.append(el("span", "f-label", label), input);
-  if (hint) r.append(el("span", "f-hint", hint));
+  const l = el("span", "f-label", label);
+  if (hint) {
+    // An ⓘ beside the label instead of a line of text under the field.
+    const i = el("button", "info-btn", "i");
+    i.type = "button";
+    i.dataset.tip = hint;
+    i.setAttribute("aria-label", hint);
+    i.onclick = (e) => {
+      e.preventDefault();
+      i.classList.toggle("show");
+    };
+    i.onblur = () => i.classList.remove("show");
+    l.append(i);
+  }
+  r.append(l, input);
   return r;
 }

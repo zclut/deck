@@ -182,3 +182,14 @@ button.dd::after { content: ""; position: absolute; right: 12px; top: 50%; width
 .dd-item.on:not(.sel)::after { content: " ✓"; color: var(--text-3); }
 .dd-item.off { opacity: .45; }
 .dd-group { padding: 8px 10px 3px; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+
+/* ⓘ with a tooltip, beside a field's label */
+.f-label { display: flex; align-items: center; gap: 6px; }
+button.info-btn { position: relative; width: 15px; height: 15px; padding: 0; border-radius: 50%; border: 1px solid var(--text-3);
+  color: var(--text-3); font: italic 600 9.5px/13px Georgia, serif; text-align: center; background: transparent; flex: none; }
+button.info-btn:hover, button.info-btn.show { color: var(--text); border-color: var(--text); background: transparent; }
+button.info-btn::after { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
+  width: max-content; max-width: 260px; padding: 7px 10px; border-radius: 7px; background: var(--bg-3); border: 1px solid var(--line-2);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .45); color: var(--text); font: 12px/1.45 var(--sans, -apple-system, system-ui, sans-serif);
+  font-style: normal; text-align: left; white-space: normal; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 70; }
+button.info-btn:hover::after, button.info-btn.show::after { opacity: 1; }
