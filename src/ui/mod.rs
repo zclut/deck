@@ -171,8 +171,76 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     right.extend(pill(&label, color));
     right.push(Span::raw(" "));
 
+    // Plan usage goes in whatever room the rest leaves.
+    let used = |s: &[Span]| s.iter().map(Span::width).sum::<usize>();
+    let room = (area.width as usize).saturating_sub(used(&left) + used(&right) + 4);
+    let mut usage = usage_spans(&app.usage, crate::usage::now(), room);
+    if !usage.is_empty() {
+        usage.push(Span::raw("  "));
+        usage.extend(right);
+        right = usage;
+    }
+
     f.render_widget(Paragraph::new(Line::from(left)), area);
     f.render_widget(Paragraph::new(Line::from(right)).right_aligned(), area);
+}
+
+/// Claude and Codex plan usage: `✻ 5h 23% ↻2h50m  7d 4%`. The details go
+/// first when it doesn't fit in `room` cells: other resets, then other
+/// windows, then whole providers.
+fn usage_spans(list: &[crate::usage::Usage], now: i64, room: usize) -> Vec<Span<'static>> {
+    use crate::model::{AgentKind, TabKind};
+    use crate::usage::{Provider, until};
+    for detail in (0..3).rev() {
+        let mut out: Vec<Span<'static>> = Vec::new();
+        for u in list {
+            let (icon, color) = icons::tab(&TabKind::Agent(match u.provider {
+                Provider::Claude => AgentKind::Claude,
+                Provider::Codex => AgentKind::Codex,
+            }));
+            if !out.is_empty() {
+                out.push(Span::raw("   "));
+            }
+            out.push(Span::styled(format!("{icon} "), theme::fg(color)));
+            if let Some(e) = &u.error {
+                out.push(Span::styled(e.clone(), theme::dim()));
+                continue;
+            }
+            let tight = u.tightest().map(|w| w.label.clone());
+            let mut first = true;
+            for w in &u.windows {
+                let is_tight = tight.as_deref() == Some(w.label.as_str());
+                if detail == 0 && !is_tight {
+                    continue;
+                }
+                // Already reset since the last read.
+                let reset = w.resets_at.filter(|t| *t > now);
+                let used = if w.resets_at.is_some() && reset.is_none() { 0.0 } else { w.used };
+                let level = if used >= 90.0 {
+                    theme::ERR
+                } else if used >= 70.0 {
+                    theme::WARN
+                } else {
+                    theme::OK
+                };
+                if !first {
+                    out.push(Span::raw("  "));
+                }
+                first = false;
+                out.push(Span::styled(format!("{} ", w.label), theme::dim()));
+                out.push(Span::styled(format!("{used:.0}%"), theme::fg(level)));
+                if let Some(t) = reset
+                    && (is_tight || detail == 2)
+                {
+                    out.push(Span::styled(format!(" ↻{}", until(t, now).replace(' ', "")), theme::dim()));
+                }
+            }
+        }
+        if out.iter().map(Span::width).sum::<usize>() <= room {
+            return out;
+        }
+    }
+    Vec::new()
 }
 
 fn draw_zen_header(f: &mut Frame, area: Rect, app: &App) {
@@ -562,5 +630,31 @@ mod tests {
         println!("{}", render(&app, 110, 14));
         app.on_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE), false);
         println!("{}", render(&app, 110, 14));
+    }
+
+    #[test]
+    fn plan_usage_in_the_header_shrinks_to_fit() {
+        use crate::usage::{Provider, Usage, Window};
+        let now = 1_000_000;
+        let w = |label: &str, used: f64, secs: i64| Window { label: label.into(), used, resets_at: Some(now + secs) };
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        app.usage = vec![
+            Usage { provider: Provider::Claude, windows: vec![w("5h", 23.0, 2 * 3600 + 50 * 60), w("7d", 4.0, 6 * 86400)], error: None },
+            Usage { provider: Provider::Codex, windows: vec![w("30d", 92.0, 86400)], error: None },
+        ];
+        // The codex icon depends on the icon set: compare without it.
+        let codex = icons::tab(&crate::model::TabKind::Agent(crate::model::AgentKind::Codex)).0;
+        let text = |room| usage_spans(&app.usage, now, room).iter().map(|s| s.content.to_string()).collect::<String>().replace(codex, "@");
+        let width = |room| usage_spans(&app.usage, now, room).iter().map(Span::width).sum::<usize>();
+        assert_eq!(text(200), "✻ 5h 23% ↻2h50m  7d 4% ↻6d0h   @ 30d 92% ↻1d0h");
+        let all = width(200);
+        assert_eq!(text(all - 1), "✻ 5h 23% ↻2h50m  7d 4%   @ 30d 92% ↻1d0h");
+        assert_eq!(text(all - 7), "✻ 5h 23% ↻2h50m   @ 30d 92% ↻1d0h");
+        assert_eq!(text(10), "");
+        // A window whose reset time passed shows as fresh.
+        assert_eq!(usage_spans(&app.usage, now + 3 * 3600, 200)[2].content, "0%");
+        // It reaches the header (at the real time, past those resets).
+        let screen = render(&app, 140, 10);
+        assert!(screen.lines().next().unwrap().contains("5h 0%  7d 0%"), "{screen}");
     }
 }

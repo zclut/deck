@@ -28,6 +28,7 @@ mod testutil;
 #[cfg(test)]
 mod shots;
 mod ui;
+mod usage;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -62,6 +63,8 @@ enum AppEvent {
     DaemonGone,
     /// A git command run in the background finished.
     Git(GitDone),
+    /// Fresh plan usage of the agents.
+    Usage(Vec<usage::Usage>),
 }
 
 /// Longest wait for a model to write a commit message.
@@ -93,6 +96,10 @@ fn main() -> Result<()> {
         None => tui(&socket),
         Some("daemon") => daemon::run(&socket),
         Some("keys") => keys_debug(),
+        Some("usage") => {
+            print_usage();
+            Ok(())
+        }
         Some("hook") => {
             hooks::run(&std::env::args().skip(2).collect::<Vec<_>>());
             Ok(())
@@ -113,8 +120,8 @@ fn main() -> Result<()> {
             eprintln!(
                 "{}",
                 trf!(
-                    "usage: deck [daemon | kill-server | --version]\nunknown argument: {other}",
-                    "uso: deck [daemon | kill-server | --version]\nargumento desconocido: {other}"
+                    "usage: deck [daemon | kill-server | usage | --version]\nunknown argument: {other}",
+                    "uso: deck [daemon | kill-server | usage | --version]\nargumento desconocido: {other}"
                 )
             );
             std::process::exit(2);
@@ -216,6 +223,51 @@ struct Ui {
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Runs `git status` off the UI thread; only the latest request counts.
+/// How often plan usage is read again.
+const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Reads plan usage now and every few minutes, until deck exits.
+fn usage_worker(tx: Sender<AppEvent>, home: PathBuf) {
+    thread::spawn(move || {
+        loop {
+            let list = usage::fetch_all(&home);
+            if list.is_empty() || tx.send(AppEvent::Usage(list)).is_err() {
+                return; // nobody signed in, or deck closed
+            }
+            thread::sleep(USAGE_EVERY);
+        }
+    });
+}
+
+/// `deck usage`: what the header shows, as text.
+fn print_usage() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    let list = usage::fetch_all(&home);
+    if list.is_empty() {
+        println!("{}", tr("not signed in to claude or codex", "sin sesión en claude ni codex"));
+    }
+    let now = usage::now();
+    for u in list {
+        let name = match u.provider {
+            usage::Provider::Claude => "claude",
+            usage::Provider::Codex => "codex",
+        };
+        if let Some(e) = u.error {
+            println!("{name:7} {e}");
+            continue;
+        }
+        let windows: Vec<String> = u
+            .windows
+            .iter()
+            .map(|w| {
+                let reset = w.resets_at.map(|t| format!(" ({} {})", tr("resets in", "se reinicia en"), usage::until(t, now)));
+                format!("{:>3} {:>3.0}%{}", w.label, w.used, reset.unwrap_or_default())
+            })
+            .collect();
+        println!("{name:7} {}", windows.join("   "));
+    }
+}
+
 fn git_worker(tx: Sender<AppEvent>) -> Sender<PathBuf> {
     let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
     thread::spawn(move || {
@@ -271,6 +323,11 @@ impl Ui {
             ));
         }
         let tx_for_git = tx.clone();
+        if config.usage
+            && let Some(home) = home.clone()
+        {
+            usage_worker(tx.clone(), home);
+        }
         app.keys.prefix = config.prefix;
         app.keys.esc = config.esc;
         app.open_at(active, Some(&here));
@@ -511,6 +568,7 @@ impl Ui {
             AppEvent::Term(Event::Mouse(m)) => self.mouse(m)?,
             AppEvent::Term(_) => {} // resize: picked up by `sync` on the next loop
             AppEvent::Daemon(ev) => self.daemon_event(ev),
+            AppEvent::Usage(list) => self.app.usage = list,
             AppEvent::Git(GitDone::Status { root, result }) => self.app.side.set_git(&root, result),
             AppEvent::Git(GitDone::Generated { id, result }) => self.app.commit_generated(id, result),
             AppEvent::Git(GitDone::Committed { result }) => self.app.committed(result),

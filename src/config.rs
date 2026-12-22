@@ -55,6 +55,10 @@ detect_agents = true
 # and you are not looking at it.
 notify = true
 
+# Claude and Codex plan usage (5-hour and weekly limits, and when they
+# reset) in the header. Read with the agents' own logins.
+usage = true
+
 # Models that write the commit message (C in changes, then Ctrl+G).
 # `run` gets the instructions and the diff on stdin; whatever it prints
 # is the message. With none, claude haiku/sonnet/opus and codex are used
@@ -93,6 +97,7 @@ pub struct Config {
     pub commands: Vec<CommandCfg>,
     pub commit_models: Vec<CommitModel>,
     pub notify: bool,
+    pub usage: bool,
     pub language: Lang,
 }
 
@@ -145,6 +150,7 @@ struct RawConfig {
     #[serde(default, rename = "commit_model")]
     commit_models: Vec<CommitModel>,
     notify: Option<bool>,
+    usage: Option<bool>,
     language: Option<String>,
 }
 
@@ -276,6 +282,7 @@ pub fn parse(text: &str) -> Result<Config> {
         commands: raw.commands,
         commit_models: raw.commit_models,
         notify: raw.notify.unwrap_or(true),
+        usage: raw.usage.unwrap_or(true),
         language,
     })
 }

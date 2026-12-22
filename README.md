@@ -29,6 +29,7 @@ Running several agents at once usually means a dozen terminal tabs, a few worktr
 - 🤖 **Agent aware.** Detects `claude`, `codex`, `gemini`, `opencode`, `aider`… in your `$PATH`.
   - Claude Code and Codex report *working / waiting / done* through hooks. Deck passes them with `--settings`, so your own config is never touched.
   - Claude conversations come back with `claude --resume` when a tab restarts.
+- 📊 **Plan usage** of Claude and Codex in the header: how much of the 5-hour and weekly limits is used and when each resets (`deck usage` prints it). Read with the agents' own logins.
 - 🔔 **Notifications** (OSC 9, shown by Ghostty and iTerm2) when an agent finishes or asks for permission and you're not looking at it.
 - ♻️ **Persistent sessions.** Processes live in a daemon, so detaching keeps them running and the scrollback (5000 lines) survives.
 - ⌘ **Command palette** (`Cmd+P` / `Ctrl+P`): files, tabs, workspaces, saved commands and actions, all fuzzy searchable.
@@ -120,6 +121,7 @@ icons    = "nerd"      # or "ascii"
 esc      = "auto"      # "auto", "exit" or "program"
 editor   = "nvim"      # defaults to $VISUAL, $EDITOR, then vim
 notify   = true        # macOS notifications from agents
+usage    = true        # Claude / Codex plan usage in the header
 
 # Models that write commit messages: the diff goes to stdin,
 # the message comes from stdout.

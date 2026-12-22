@@ -220,6 +220,8 @@ pub struct App {
     pub commit_draft: TextInput,
     /// Notify when an agent finishes or asks, if you are not looking.
     pub notify: bool,
+    /// Plan usage of the agents, newest read.
+    pub usage: Vec<crate::usage::Usage>,
     /// The sidebar cursor is on this project's header (not on a workspace).
     pub header: Option<usize>,
     /// Whether the visible tab's program is on the alternate screen (vim,
@@ -264,6 +266,7 @@ impl App {
             commit_model: 0,
             commit_draft: TextInput::default(),
             notify: true,
+            usage: Vec::new(),
             scroll_back: Mode::Navigation,
             alt_screen: false,
             header: None,
