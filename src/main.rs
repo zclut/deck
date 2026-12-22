@@ -68,6 +68,8 @@ enum AppEvent {
     Usage(Vec<usage::Usage>),
     /// Files pasted into the files panel were copied (their new names).
     FilesCopied(Result<Vec<String>, String>),
+    /// Next frame of the video being played (`video` tells which one).
+    VideoFrame { video: u64, png: PathBuf },
 }
 
 /// Longest wait for a model to write a commit message.
@@ -211,6 +213,11 @@ struct Ui {
     saved: String,
     /// Image preview on screen: the file and where it is.
     shown_image: Option<(PathBuf, Rect)>,
+    /// Video or GIF being played in the preview, which one, and where
+    /// (area, one cell in pixels).
+    player: Option<files::Player>,
+    video_gen: u64,
+    video_at: Option<(Rect, (f64, f64))>,
     /// Offer to relaunch restored tabs once the daemon answers.
     offer_relaunch: bool,
     /// Terminal size of the last frame, for tabs started in the background.
@@ -385,6 +392,9 @@ impl Ui {
             config,
             saved: String::new(),
             shown_image: None,
+            player: None,
+            video_gen: 0,
+            video_at: None,
             offer_relaunch: restored,
             last_size: (24, 80),
             status_tx: git_worker(tx_for_git),
@@ -441,6 +451,8 @@ impl Ui {
         }
         use std::io::Write as _;
         let mut out = std::io::stdout();
+        self.player = None;
+        self.video_at = None;
         if self.shown_image.take().is_some() {
             let _ = write!(out, "{}", files::KITTY_CLEAR);
             let _ = out.flush();
@@ -451,8 +463,27 @@ impl Ui {
             Ok(w) if w.width > 0 && w.columns > 0 => (w.width as f64 / w.columns as f64, w.height as f64 / w.rows as f64),
             _ => (8.0, 16.0),
         };
-        let shown = files::as_png(&path, &self.config_dir.join("cache"))
-            .and_then(|png| files::show_image(&mut out, &png, area, cell));
+        let cache = self.config_dir.join("cache");
+        let shown = if files::media(&path) == files::Media::Video {
+            self.video_gen += 1;
+            let (video, tx) = (self.video_gen, self.tx.clone());
+            let px = ((area.width as f64 * cell.0) as u32, (area.height as f64 * cell.1) as u32);
+            let started = files::play(&path, &cache.join("video"), px, move |png| tx.send(AppEvent::VideoFrame { video, png }).is_ok());
+            match started {
+                Ok(p) => {
+                    self.player = Some(p);
+                    self.video_at = Some((area, cell));
+                    Ok(())
+                }
+                // No ffmpeg: a GIF still shows its first frame.
+                Err(e) if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")) => files::as_png(&path, &cache)
+                    .and_then(|png| files::show_image(&mut out, &png, area, cell))
+                    .map_err(|_| e),
+                Err(e) => Err(e),
+            }
+        } else {
+            files::as_png(&path, &cache).and_then(|png| files::show_image(&mut out, &png, area, cell))
+        };
         if let Err(e) = shown {
             self.app.say(format!("{e:#}"));
         }
@@ -713,6 +744,11 @@ impl Ui {
             AppEvent::Usage(list) => self.app.usage = list,
             AppEvent::FilesCopied(result) => {
                 self.app.files_copied(result);
+            }
+            AppEvent::VideoFrame { video, png } => {
+                if let (true, Some((area, cell))) = (video == self.video_gen && self.player.is_some(), self.video_at) {
+                    let _ = files::show_image(&mut std::io::stdout(), &png, area, cell);
+                }
             }
             AppEvent::Git(GitDone::Status { root, result }) => self.app.side.set_git(&root, result),
             AppEvent::Git(GitDone::Generated { id, result }) => self.app.commit_generated(id, result),

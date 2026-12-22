@@ -1869,12 +1869,12 @@ impl App {
     }
 
     /// Path (relative to the workspace) under the right panel's cursor.
-    /// Enter on a file: images are shown here, videos and PDFs in Quick
-    /// Look, the rest in the editor.
+    /// Enter on a file: images, GIFs and videos are shown here, audio and
+    /// PDFs in Quick Look, the rest in the editor.
     fn open_selected_file(&mut self) {
         let Some(rel) = self.side.selected_file().filter(|e| !e.is_dir).map(|e| e.rel.clone()) else { return };
         match crate::files::media(&rel) {
-            crate::files::Media::Image => self.overlay = Overlay::Image { rel },
+            crate::files::Media::Image | crate::files::Media::Video => self.overlay = Overlay::Image { rel },
             crate::files::Media::Preview => self.effects.push(Effect::QuickLook { rel }),
             crate::files::Media::Text => self.edit_selected(),
         }
@@ -2378,10 +2378,11 @@ mod tests {
         assert_eq!(a.overlay, Overlay::Image { rel: "docs/shot.png".into() });
         key(&mut a, KeyCode::Esc);
         assert_eq!(a.overlay, Overlay::None);
-        // A video goes to Quick Look; Space does it for anything.
+        // Videos play inside too; Space Quick Looks anything.
         a.side.files_cursor = 2;
         key(&mut a, KeyCode::Enter);
-        assert_eq!(a.effects.pop(), Some(Effect::QuickLook { rel: "docs/demo.mov".into() }));
+        assert_eq!(a.overlay, Overlay::Image { rel: "docs/demo.mov".into() });
+        key(&mut a, KeyCode::Esc);
         key(&mut a, KeyCode::Char(' '));
         assert_eq!(a.effects.pop(), Some(Effect::QuickLook { rel: "docs/demo.mov".into() }));
         // o: Finder, with the file selected.

@@ -13,7 +13,9 @@ use anyhow::{Context, Result, bail};
 pub enum Media {
     /// Drawn inside deck (kitty graphics, which Ghostty speaks).
     Image,
-    /// Video, audio, PDF: Quick Look (or the default app on Linux).
+    /// Played inside deck, frame by frame (frames from ffmpeg).
+    Video,
+    /// Audio, PDF: Quick Look (or the default app on Linux).
     Preview,
     /// Text: the editor.
     Text,
@@ -22,10 +24,9 @@ pub enum Media {
 pub fn media(path: &Path) -> Media {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "ico" => Media::Image,
-        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "pdf" => {
-            Media::Preview
-        }
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "ico" => Media::Image,
+        "gif" | "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" => Media::Video,
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "pdf" => Media::Preview,
         _ => Media::Text,
     }
 }
@@ -223,10 +224,11 @@ pub fn fit(px: (u32, u32), cell: (f64, f64), room: (u16, u16)) -> (u16, u16) {
 }
 
 /// Escape that draws the PNG at `png` at the cursor, `cols`×`rows` cells
-/// (kitty graphics, file transmission, no replies).
+/// (kitty graphics, file transmission, no replies). Always image 1,
+/// placement 1, so each frame of a video replaces the last.
 pub fn kitty_place(png: &Path, cols: u16, rows: u16) -> String {
     let path = crate::base64(png.as_os_str().as_encoded_bytes());
-    format!("\x1b_Ga=T,f=100,t=f,c={cols},r={rows},C=1,q=2;{path}\x1b\\")
+    format!("\x1b_Ga=T,f=100,t=f,i=1,p=1,c={cols},r={rows},C=1,q=2;{path}\x1b\\")
 }
 
 /// Escape that removes every image deck drew.
@@ -243,6 +245,86 @@ pub fn show_image(out: &mut impl Write, png: &Path, area: ratatui::layout::Rect,
     Ok(())
 }
 
+// ── videos and GIFs ──────────────────────────────────────────────────────
+
+/// Frames per second videos and GIFs are played at.
+pub const FPS: u32 = 12;
+
+/// Longest stretch of a video that is played.
+const MAX_SECONDS: u32 = 300;
+
+/// A video being played: ffmpeg writes its frames as PNGs into a folder
+/// and a thread hands them out at `FPS`, looping. Dropping it stops both
+/// and removes the frames.
+pub struct Player {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dir: PathBuf,
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Play `path` scaled to fit `px` (pixels), calling `frame` with each
+/// frame's PNG, from another thread. Err if ffmpeg is missing.
+pub fn play(path: &Path, dir: &Path, px: (u32, u32), frame: impl Fn(PathBuf) -> bool + Send + 'static) -> Result<Player> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
+    let filter = format!(
+        "fps={FPS},scale=w={}:h={}:force_original_aspect_ratio=decrease",
+        px.0.max(16),
+        px.1.max(16)
+    );
+    let mut child = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-t", &MAX_SECONDS.to_string(), "-an", "-vf", &filter])
+        .arg(dir.join("f%05d.png"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| anyhow::anyhow!(crate::i18n::tr("videos need ffmpeg: brew install ffmpeg", "los vídeos necesitan ffmpeg: brew install ffmpeg")))?;
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (flag, dir_for) = (stop.clone(), dir.to_path_buf());
+    std::thread::spawn(move || {
+        let name = |i: usize| dir_for.join(format!("f{i:05}.png"));
+        let tick = std::time::Duration::from_millis(1000 / FPS as u64);
+        let mut done = false;
+        let mut total = 0; // frames, once ffmpeg finished
+        let mut i = 1;
+        while !flag.load(Ordering::Relaxed) {
+            let started = std::time::Instant::now();
+            if !done && child.try_wait().ok().flatten().is_some() {
+                done = true;
+                total = (1..).take_while(|n| name(*n).exists()).count();
+                if total == 0 {
+                    return; // nothing came out
+                }
+            }
+            // A frame is whole once the next one exists or ffmpeg is done.
+            let ready = if done { i <= total } else { name(i + 1).exists() };
+            if ready {
+                if !frame(name(i)) {
+                    break;
+                }
+                i += 1;
+                if done && i > total {
+                    i = 1; // loop
+                }
+            }
+            std::thread::sleep(tick.saturating_sub(started.elapsed()));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+    Ok(Player { stop, dir: dir.to_path_buf() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +333,9 @@ mod tests {
     #[test]
     fn kinds() {
         assert_eq!(media(Path::new("a/B.PNG")), Media::Image);
-        assert_eq!(media(Path::new("clip.mov")), Media::Preview);
+        assert_eq!(media(Path::new("clip.mov")), Media::Video);
+        assert_eq!(media(Path::new("anim.GIF")), Media::Video);
+        assert_eq!(media(Path::new("song.mp3")), Media::Preview);
         assert_eq!(media(Path::new("doc.pdf")), Media::Preview);
         assert_eq!(media(Path::new("main.rs")), Media::Text);
         assert_eq!(media(Path::new("icon.svg")), Media::Text);
@@ -303,6 +387,30 @@ mod tests {
         assert_eq!(fit((800, 400), (10.0, 20.0), (100, 10)), (40, 10));
         // Tiny icons grow at most 4×.
         assert_eq!(fit((16, 16), (8.0, 16.0), (100, 50)), (8, 4));
-        assert!(kitty_place(&p, 4, 2).starts_with("\x1b_Ga=T,f=100,t=f,c=4,r=2,C=1,q=2;"));
+        assert!(kitty_place(&p, 4, 2).starts_with("\x1b_Ga=T,f=100,t=f,i=1,p=1,c=4,r=2,C=1,q=2;"));
+    }
+
+    #[test]
+    fn plays_a_video_frame_by_frame_and_stops_when_dropped() {
+        let d = TempDir::new();
+        let clip = d.0.join("clip.gif");
+        // Needs ffmpeg (not on CI): skip without it.
+        let made = Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=12:duration=1"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let frames = d.0.join("frames");
+        let player = play(&clip, &frames, (32, 32), move |png| tx.send(png).is_ok()).unwrap();
+        let got: Vec<PathBuf> = (0..14).map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).collect();
+        assert_eq!(got[0].file_name().unwrap(), "f00001.png");
+        assert_eq!(png_size(&got[0]), Some((32, 24)), "scaled to fit, shape kept");
+        assert!(got.iter().any(|p| p.ends_with("f00012.png")), "all 12 frames");
+        assert!(got[12..].iter().any(|p| p.ends_with("f00001.png")), "then loops");
+        drop(player);
+        assert!(!frames.exists(), "frames removed");
     }
 }
