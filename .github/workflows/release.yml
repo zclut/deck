@@ -27,6 +27,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
     runs-on: ${{ matrix.os }}
+    # GitHub's macOS runners are often short: on main, a macOS job that
+    # never gets one doesn't fail the run. A release (tag) needs them all.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') && !startsWith(github.ref, 'refs/tags/') }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
