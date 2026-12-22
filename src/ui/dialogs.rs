@@ -391,6 +391,8 @@ fn help_nav() -> Vec<(&'static str, &'static str)> {
         ("⏎ · ← →", tr("on a project: fold / open", "en un proyecto: plegar / abrir")),
         ("X · ×", tr("on a project: remove it from deck", "en un proyecto: quitarlo de deck")),
         ("K J · ⇧↑↓", tr("move the project up / down", "subir / bajar el proyecto")),
+        ("o · ␣", tr("show in Finder · Quick Look", "mostrar en Finder · Quick Look")),
+        (tr("⌘C ⌘V · drop", "⌘C ⌘V · soltar"), tr("copy / paste files in Files", "copiar / pegar archivos en Archivos")),
         ("←→ h l · 1-9", "tab"),
         ("⌥←→ · C-Tab · C-a 1-9", tr("tab, also from inside one", "tab, también dentro de una")),
         ("⏎", tr("enter the tab", "entrar en la tab")),
@@ -525,6 +527,19 @@ pub fn palette(f: &mut Frame, p: &Palette, hits: &mut Hits) {
     }
     f.render_widget(Paragraph::new(lines), inner);
     set_cursor(f, inner, Some((col, 0)));
+}
+
+/// Frame for an image preview; returns where the image goes (main draws
+/// it with the kitty graphics protocol).
+pub fn image(f: &mut Frame, rel: &Path) -> Rect {
+    let full = f.area();
+    let area = centered(full, full.width.saturating_sub(8).max(20), full.height.saturating_sub(4).max(6));
+    f.render_widget(Clear, area);
+    let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let block = frame(&name, theme::ACCENT);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    inner
 }
 
 pub fn confirm_trash(f: &mut Frame, rel: &Path, is_dir: bool) {

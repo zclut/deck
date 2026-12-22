@@ -94,6 +94,10 @@ pub fn draw(f: &mut Frame, app: &App, terms: &Terminals) -> Hits {
         Overlay::Quit { alive } => draw_quit(f, *alive),
         Overlay::Help => dialogs::help(f, app.keys.esc),
         Overlay::ConfirmTrash { rel, is_dir } => dialogs::confirm_trash(f, rel, *is_dir),
+        Overlay::Image { rel } => {
+            let area = dialogs::image(f, rel);
+            hits.push(area, crate::app::Target::ImageArea);
+        }
         Overlay::Palette(p) => dialogs::palette(f, p, &mut hits),
         // Drawn inside the changes panel; a box only when the panel does
         // not fit.
@@ -296,6 +300,14 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         }
         Overlay::Help => return vec![(tr("any key", "cualquier tecla"), tr("close", "cerrar"))],
         Overlay::ConfirmTrash { .. } => return vec![("y", tr("to Trash", "a la Papelera")), ("n", tr("cancel", "cancelar"))],
+        Overlay::Image { .. } => {
+            return vec![
+                ("Esc", tr("close", "cerrar")),
+                ("␣", "Quick Look"),
+                ("o", "Finder"),
+                ("e", tr("edit", "editar")),
+            ];
+        }
         Overlay::Commit(_) => {
             return vec![
                 ("⏎", "commit"),
@@ -656,5 +668,15 @@ mod tests {
         // It reaches the header (at the real time, past those resets).
         let screen = render(&app, 140, 10);
         assert!(screen.lines().next().unwrap().contains("5h 0%  7d 0%"), "{screen}");
+    }
+
+    #[test]
+    fn files_panel_has_a_finder_button() {
+        let mut app = App::new(fake::projects(), fake::side_panel(), crate::agents::templates_from("", |_| false));
+        app.side.view = crate::side::SideView::Files;
+        let (lines, hits) = frame(&app, 140, 20);
+        let r = hits.rect(crate::app::Target::RevealFiles).expect("button");
+        assert_eq!(r.y, 18, "on the panel's bottom edge");
+        assert!(lines[18].contains("↗"), "{}", lines[18]);
     }
 }

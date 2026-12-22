@@ -29,6 +29,7 @@ mod testutil;
 mod shots;
 mod ui;
 mod usage;
+mod files;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ enum AppEvent {
     Git(GitDone),
     /// Fresh plan usage of the agents.
     Usage(Vec<usage::Usage>),
+    /// Files pasted into the files panel were copied (their new names).
+    FilesCopied(Result<Vec<String>, String>),
 }
 
 /// Longest wait for a model to write a commit message.
@@ -206,6 +209,8 @@ struct Ui {
     config: Config,
     /// Last state written to disk, to skip identical writes.
     saved: String,
+    /// Image preview on screen: the file and where it is.
+    shown_image: Option<(PathBuf, Rect)>,
     /// Offer to relaunch restored tabs once the daemon answers.
     offer_relaunch: bool,
     /// Terminal size of the last frame, for tabs started in the background.
@@ -379,6 +384,7 @@ impl Ui {
             config_dir: dir,
             config,
             saved: String::new(),
+            shown_image: None,
             offer_relaunch: restored,
             last_size: (24, 80),
             status_tx: git_worker(tx_for_git),
@@ -418,6 +424,39 @@ impl Ui {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Draw or remove the image preview after a frame: only when it
+    /// changes, since the terminal keeps it until told otherwise.
+    fn sync_image(&mut self) {
+        let want = match &self.app.overlay {
+            app::Overlay::Image { rel } => self
+                .hits
+                .rect(Target::ImageArea)
+                .map(|r| (state::expand_home(&self.app.active_ws().path).join(rel), r)),
+            _ => None,
+        };
+        if want == self.shown_image {
+            return;
+        }
+        use std::io::Write as _;
+        let mut out = std::io::stdout();
+        if self.shown_image.take().is_some() {
+            let _ = write!(out, "{}", files::KITTY_CLEAR);
+            let _ = out.flush();
+        }
+        let Some((path, area)) = want else { return };
+        // One cell in pixels; 1:2 if the terminal doesn't say.
+        let cell = match ratatui::crossterm::terminal::window_size() {
+            Ok(w) if w.width > 0 && w.columns > 0 => (w.width as f64 / w.columns as f64, w.height as f64 / w.rows as f64),
+            _ => (8.0, 16.0),
+        };
+        let shown = files::as_png(&path, &self.config_dir.join("cache"))
+            .and_then(|png| files::show_image(&mut out, &png, area, cell));
+        if let Err(e) = shown {
+            self.app.say(format!("{e:#}"));
+        }
+        self.shown_image = Some((path, area));
     }
 
     /// Dragging over a tab selects its text. Returns true if the event was
@@ -607,6 +646,7 @@ impl Ui {
             let mut hits = Hits::default();
             terminal.draw(|f| hits = ui::draw(f, &self.app, &self.terms))?;
             self.hits = hits;
+            self.sync_image();
             self.save_state();
             if let Some(q) = self.app.quit {
                 if q == QuitKind::KillAll {
@@ -642,9 +682,12 @@ impl Ui {
     fn handle(&mut self, ev: AppEvent) -> Result<()> {
         match ev {
             AppEvent::Term(Event::Key(k)) => {
-                // Cmd+C copies the mouse selection, and only that.
+                // Cmd+C: the file selected in the files panel, else the
+                // mouse selection, and nothing else.
                 if k.code == ratatui::crossterm::event::KeyCode::Char('c') && k.modifiers == ratatui::crossterm::event::KeyModifiers::SUPER {
-                    self.copy_selection();
+                    if !self.app.copy_selected_file() {
+                        self.copy_selection();
+                    }
                     return Ok(());
                 }
                 self.app.selection = None;
@@ -668,6 +711,9 @@ impl Ui {
             AppEvent::Term(_) => {} // resize: picked up by `sync` on the next loop
             AppEvent::Daemon(ev) => self.daemon_event(ev),
             AppEvent::Usage(list) => self.app.usage = list,
+            AppEvent::FilesCopied(result) => {
+                self.app.files_copied(result);
+            }
             AppEvent::Git(GitDone::Status { root, result }) => self.app.side.set_git(&root, result),
             AppEvent::Git(GitDone::Generated { id, result }) => self.app.commit_generated(id, result),
             AppEvent::Git(GitDone::Committed { result }) => self.app.committed(result),
@@ -731,6 +777,43 @@ impl Ui {
                     let mut out = std::io::stdout();
                     let _ = write!(out, "\x1b]9;{clean}\x07");
                     let _ = out.flush();
+                }
+                Effect::Reveal { rel } => {
+                    let path = state::expand_home(&self.app.active_ws().path).join(rel);
+                    if let Err(e) = files::reveal(&path) {
+                        self.app.say(format!("{e:#}"));
+                    }
+                }
+                Effect::QuickLook { rel } => {
+                    let path = state::expand_home(&self.app.active_ws().path).join(rel);
+                    if let Err(e) = files::quick_look(&path) {
+                        self.app.say(format!("{e:#}"));
+                    }
+                }
+                Effect::CopyPath { rel } => {
+                    let path = state::expand_home(&self.app.active_ws().path).join(&rel);
+                    if copy_to_clipboard(&path.to_string_lossy()) {
+                        self.app.say(trf!(
+                            "copied {}: ⌘V in the files panel pastes it",
+                            "copiado {}: ⌘V en el panel de archivos lo pega",
+                            rel.display()
+                        ));
+                    }
+                }
+                Effect::CopyFiles { sources, dest } => {
+                    let root = state::expand_home(&self.app.active_ws().path);
+                    let dest = root.join(dest);
+                    let sources: Vec<PathBuf> = sources.into_iter().filter(|p| p.exists()).collect();
+                    if sources.is_empty() {
+                        self.app.say(tr("nothing to paste: no such files", "nada que pegar: esos archivos no existen"));
+                    } else {
+                        self.app.say(tr("pasting…", "pegando…"));
+                        let tx = self.tx.clone();
+                        thread::spawn(move || {
+                            let result = files::copy_into(&sources, &dest).map_err(|e| format!("{e:#}"));
+                            let _ = tx.send(AppEvent::FilesCopied(result));
+                        });
+                    }
                 }
                 Effect::Trash { rel } => {
                     let root = state::expand_home(&self.app.active_ws().path);

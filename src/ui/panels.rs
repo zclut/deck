@@ -453,7 +453,17 @@ pub fn side(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
         hits.push(Rect::new(cx, area.y, cw.min(right - cx), 1), Target::SideView(SideView::Changes));
     }
     let title = Line::from(vec![Span::raw(" "), files, Span::styled(" │ ", theme::dim()), changes, Span::raw(" ")]);
-    let block = panel(title, focused, theme::ACCENT).padding(Padding::horizontal(1));
+    let mut block = panel(title, focused, theme::ACCENT).padding(Padding::horizontal(1));
+    // Files: a button on the bottom edge that shows the folder in Finder
+    // (Linux: the file manager).
+    if s.view == SideView::Files {
+        let label = format!(" {} ", if cfg!(target_os = "macos") { "↗ Finder" } else { crate::i18n::tr("↗ Open", "↗ Abrir") });
+        let w = Span::raw(&label).width() as u16;
+        if area.width > w + 4 && area.height > 2 {
+            hits.push(Rect::new(right - w, area.bottom() - 1, w, 1), Target::RevealFiles);
+            block = block.title_bottom(Line::styled(label, theme::fg(theme::INFO)).right_aligned());
+        }
+    }
     let inner = block.inner(area);
     let width = inner.width;
 

@@ -48,6 +48,8 @@ pub enum Action {
     PickModel,
     /// Move the file under the right panel's cursor to the Trash.
     DeleteFile,
+    /// Show the selected file (or the workspace) in Finder.
+    Reveal,
     Commands,
     SaveCommand,
     /// A key for the open dialog, which handles it itself.
@@ -295,6 +297,7 @@ fn nav_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('a') => Action::AddFolder,
         KeyCode::Char('w') => Action::NewWorkspace,
         KeyCode::Char('e') => Action::Edit,
+        KeyCode::Char('o') => Action::Reveal,
         KeyCode::Char('X') => Action::DeleteWorkspace,
         KeyCode::PageUp => Action::EnterScroll(ScrollCmd::Pages(1)),
         KeyCode::Char('?') => Action::Help,

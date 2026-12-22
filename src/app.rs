@@ -66,6 +66,10 @@ pub enum Target {
     /// Whole panels, for the wheel.
     Sidebar,
     SidePanel,
+    /// "Finder" button on the files panel.
+    RevealFiles,
+    /// Where an image preview goes (drawn by main, not ratatui).
+    ImageArea,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +135,8 @@ pub enum Overlay {
     ConfirmDiscard { path: String, section: ChangeSection, mark: GitMark },
     /// Move a file or folder of the active workspace to the Trash?
     ConfirmTrash { rel: PathBuf, is_dir: bool },
+    /// An image of the active workspace, drawn in the terminal.
+    Image { rel: PathBuf },
     /// Remove a clean worktree (or forget a missing one).
     ConfirmDeleteWs { repo: PathBuf, path: PathBuf, branch: String, delete_branch: bool, missing: bool },
 }
@@ -178,6 +184,15 @@ pub enum Effect {
     Commit { root: PathBuf, message: String, all: bool },
     /// Move `rel` (inside the active workspace) to the Trash.
     Trash { rel: PathBuf },
+    /// Show `rel` (in the active workspace; empty: its root) in Finder.
+    Reveal { rel: PathBuf },
+    /// Quick Look `rel` (videos, audio, PDFs…).
+    QuickLook { rel: PathBuf },
+    /// Put the path of `rel` on the clipboard, to paste it as a file.
+    CopyPath { rel: PathBuf },
+    /// Copy files (absolute paths) into the folder `dest` of the active
+    /// workspace, then `files_copied`.
+    CopyFiles { sources: Vec<PathBuf>, dest: PathBuf },
     /// `git worktree add`, then `workspace_created`.
     CreateWorkspace { repo: PathBuf, branch: String, base: String },
     /// Look for uncommitted changes, then `confirm_delete_ws`.
@@ -470,6 +485,7 @@ impl App {
                 | Overlay::ModelPick { .. }
                 | Overlay::ConfirmDiscard { .. }
                 | Overlay::ConfirmTrash { .. }
+                | Overlay::Image { .. }
                 | Overlay::ConfirmDeleteWs { .. }
                 | Overlay::ConfirmRemoveProject { .. },
                 _,
@@ -540,7 +556,7 @@ impl App {
         }
         if self.overlay != Overlay::None {
             // Clicking anywhere closes the help, like any key.
-            if self.overlay == Overlay::Help && matches!(act, MouseAct::Click | MouseAct::DoubleClick) {
+            if matches!(self.overlay, Overlay::Help | Overlay::Image { .. }) && matches!(act, MouseAct::Click | MouseAct::DoubleClick) {
                 self.overlay = Overlay::None;
             }
             return;
@@ -593,6 +609,11 @@ impl App {
             }
             (Target::SectionAct(s, a), None) => self.section_op(s, a),
             (Target::ModelEntry(_), _) => {}
+            (Target::RevealFiles, None) => {
+                self.focus = Focus::Side;
+                self.apply(Action::Reveal);
+            }
+            (Target::RevealFiles | Target::ImageArea, _) => {}
             (Target::Tab(_), Some(d)) => self.cycle_tab(d),
             // The terminal's wheel is handled in main (history or program).
             (Target::Terminal, Some(_)) => {}
@@ -674,6 +695,15 @@ impl App {
     pub fn on_paste(&mut self, text: &str, bracketed: bool) {
         if self.overlay != Overlay::None {
             return self.paste_into_dialog(text);
+        }
+        if self.mode == Mode::Navigation {
+            // Files dropped on the window or pasted: into the files panel.
+            let sources = crate::files::parse_paths(text);
+            if !sources.is_empty() {
+                let dest = self.paste_folder();
+                self.effects.push(Effect::CopyFiles { sources, dest });
+            }
+            return;
         }
         if self.mode != Mode::Terminal {
             return;
@@ -903,6 +933,18 @@ impl App {
             Action::Stage => self.change_op(None, FileAct::Stage),
             Action::Unstage => self.change_op(None, FileAct::Unstage),
             Action::Discard => self.change_op(None, FileAct::Discard),
+            Action::StageToggle if self.focus == Focus::Side && self.side.view == SideView::Files => {
+                if let Some(e) = self.side.selected_file() {
+                    self.effects.push(Effect::QuickLook { rel: e.rel.clone() });
+                }
+            }
+            Action::Reveal => {
+                let rel = match self.side.view {
+                    SideView::Files if self.focus == Focus::Side => self.side.selected_file().map(|e| e.rel.clone()),
+                    _ => None,
+                };
+                self.effects.push(Effect::Reveal { rel: rel.unwrap_or_default() });
+            }
             Action::StageToggle => {
                 let staged = self.side.selected_change().is_some_and(|c| c.section == ChangeSection::Staged);
                 self.change_op(None, if staged { FileAct::Unstage } else { FileAct::Stage });
@@ -1159,6 +1201,15 @@ impl App {
                 _ => self.overlay = Overlay::Relaunch { count },
             },
             Overlay::Help => {}
+            Overlay::Image { rel } => match key.code {
+                KeyCode::Char(' ') => self.effects.push(Effect::QuickLook { rel }),
+                KeyCode::Char('o') => self.effects.push(Effect::Reveal { rel }),
+                KeyCode::Char('e') => {
+                    let launch = self.editor_launch(&rel);
+                    self.open_tab(TabKind::Editor { file: rel }, launch);
+                }
+                _ => {}
+            },
             other => self.overlay = other,
         }
     }
@@ -1512,7 +1563,7 @@ impl App {
             match self.side.view {
                 SideView::Files => {
                     if !self.side.toggle_dir() {
-                        self.edit_selected();
+                        self.open_selected_file();
                     }
                 }
                 SideView::Changes => self.diff_selected(),
@@ -1818,6 +1869,53 @@ impl App {
     }
 
     /// Path (relative to the workspace) under the right panel's cursor.
+    /// Enter on a file: images are shown here, videos and PDFs in Quick
+    /// Look, the rest in the editor.
+    fn open_selected_file(&mut self) {
+        let Some(rel) = self.side.selected_file().filter(|e| !e.is_dir).map(|e| e.rel.clone()) else { return };
+        match crate::files::media(&rel) {
+            crate::files::Media::Image => self.overlay = Overlay::Image { rel },
+            crate::files::Media::Preview => self.effects.push(Effect::QuickLook { rel }),
+            crate::files::Media::Text => self.edit_selected(),
+        }
+    }
+
+    /// Folder (relative to the workspace) that pasted files go to: the
+    /// selected folder, or the selected file's.
+    pub fn paste_folder(&self) -> PathBuf {
+        match self.side.selected_file() {
+            Some(e) if e.is_dir => e.rel.clone(),
+            Some(e) => e.rel.parent().map(Path::to_path_buf).unwrap_or_default(),
+            None => PathBuf::new(),
+        }
+    }
+
+    /// Cmd+C in the files panel: the selected file's path to the
+    /// clipboard. False if the files panel isn't where Cmd+C goes.
+    pub fn copy_selected_file(&mut self) -> bool {
+        if self.focus != Focus::Side || self.side.view != SideView::Files || self.mode != Mode::Navigation {
+            return false;
+        }
+        if self.overlay != Overlay::None {
+            return false;
+        }
+        if let Some(e) = self.side.selected_file() {
+            self.effects.push(Effect::CopyPath { rel: e.rel.clone() });
+        }
+        true
+    }
+
+    /// Answer to `CopyFiles`.
+    pub fn files_copied(&mut self, result: Result<Vec<String>, String>) {
+        match result {
+            Ok(names) if names.len() == 1 => self.say(trf!("pasted {}", "pegado {}", names[0])),
+            Ok(names) => self.say(trf!("pasted {} items", "pegados {} elementos", names.len())),
+            Err(e) => self.say(e),
+        }
+        self.side.rebuild();
+        self.effects.push(Effect::RefreshGit);
+    }
+
     fn selected_path(&self) -> Option<(PathBuf, bool)> {
         match self.side.view {
             SideView::Files => self.side.selected_file().filter(|e| !e.is_dir).map(|e| (e.rel.clone(), false)),
@@ -2259,6 +2357,49 @@ mod tests {
         key(&mut a, KeyCode::Enter);
         key(&mut a, KeyCode::Esc);
         assert_eq!(a.mode, Mode::Terminal, "shell, but Esc set to the program");
+    }
+
+    #[test]
+    fn files_panel_media_finder_and_paste() {
+        let entry = |rel: &str, is_dir: bool| crate::side::FileEntry {
+            depth: 0,
+            name: rel.rsplit('/').next().unwrap().into(),
+            rel: rel.into(),
+            is_dir,
+            expanded: false,
+            git: None,
+        };
+        let mut a = app();
+        key(&mut a, KeyCode::Char('f'));
+        a.side.files = vec![entry("docs", true), entry("docs/shot.png", false), entry("docs/demo.mov", false)];
+        a.side.files_cursor = 1;
+        // An image opens inside deck; any key closes it.
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.overlay, Overlay::Image { rel: "docs/shot.png".into() });
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(a.overlay, Overlay::None);
+        // A video goes to Quick Look; Space does it for anything.
+        a.side.files_cursor = 2;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.effects.pop(), Some(Effect::QuickLook { rel: "docs/demo.mov".into() }));
+        key(&mut a, KeyCode::Char(' '));
+        assert_eq!(a.effects.pop(), Some(Effect::QuickLook { rel: "docs/demo.mov".into() }));
+        // o: Finder, with the file selected.
+        key(&mut a, KeyCode::Char('o'));
+        assert_eq!(a.effects.pop(), Some(Effect::Reveal { rel: "docs/demo.mov".into() }));
+        // Cmd+C copies the file's path; paths dropped or pasted go next to it.
+        assert!(a.copy_selected_file());
+        assert_eq!(a.effects.pop(), Some(Effect::CopyPath { rel: "docs/demo.mov".into() }));
+        a.on_paste("/Users/me/My\\ Pic.png", true);
+        assert_eq!(a.effects.pop(), Some(Effect::CopyFiles { sources: vec!["/Users/me/My Pic.png".into()], dest: "docs".into() }));
+        a.side.files_cursor = 0;
+        a.on_paste("not a path", true);
+        assert!(a.effects.is_empty(), "plain text is no file");
+        a.on_paste("/tmp/x", true);
+        assert_eq!(a.effects.pop(), Some(Effect::CopyFiles { sources: vec!["/tmp/x".into()], dest: "docs".into() }), "into the selected folder");
+        // Elsewhere Cmd+C is the text selection's.
+        a.focus = Focus::Tree;
+        assert!(!a.copy_selected_file());
     }
 
     #[test]
