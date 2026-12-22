@@ -223,6 +223,38 @@ struct Ui {
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Runs `git status` off the UI thread; only the latest request counts.
+/// macOS: pbcopy. Elsewhere: OSC 52, which the terminal turns into a copy.
+fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write as _;
+    if cfg!(target_os = "macos")
+        && let Ok(mut child) = std::process::Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        return child.wait().is_ok_and(|s| s.success());
+    }
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes())).and_then(|_| out.flush()).is_ok()
+}
+
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// How often plan usage is read again.
 const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 
@@ -360,6 +392,9 @@ impl Ui {
         if self.forward_mouse(&m)? {
             return Ok(());
         }
+        if self.select_with_mouse(&m) {
+            return Ok(());
+        }
         let Some(target) = self.hits.at(m.column, m.row) else { return Ok(()) };
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -383,6 +418,64 @@ impl Ui {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Dragging over a tab selects its text. Returns true if the event was
+    /// only that (a press still goes on to focus the tab).
+    fn select_with_mouse(&mut self, m: &MouseEvent) -> bool {
+        let Some(area) = self.hits.rect(Target::Terminal) else { return false };
+        let at = (
+            m.row.clamp(area.y, area.bottom().saturating_sub(1)) - area.y,
+            m.column.clamp(area.x, area.right().saturating_sub(1)) - area.x,
+        );
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let inside = area.contains(ratatui::layout::Position { x: m.column, y: m.row });
+                self.app.selection = match self.app.active_tab() {
+                    Some(t) if inside && self.app.overlay == app::Overlay::None => {
+                        Some(app::Selection { tab: t.id.clone(), anchor: at, head: at })
+                    }
+                    _ => None,
+                };
+                false
+            }
+            MouseEventKind::Drag(MouseButton::Left) => match &mut self.app.selection {
+                Some(sel) => {
+                    sel.head = at;
+                    true
+                }
+                None => false,
+            },
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.app.selection.as_ref().is_some_and(app::Selection::is_empty) {
+                    self.app.selection = None;
+                }
+                self.app.selection.is_some()
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.app.selection = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Cmd+C: the selected text to the clipboard.
+    fn copy_selection(&mut self) {
+        let Some(sel) = self.app.selection.take().filter(|s| !s.is_empty()) else { return };
+        let Some(screen) = self.terms.screen(&sel.tab) else { return };
+        let ((r0, c0), (r1, c1)) = sel.range();
+        // The end column is exclusive.
+        let text = screen.contents_between(r0, c0, r1, c1 + 1);
+        if text.is_empty() {
+            return;
+        }
+        if copy_to_clipboard(&text) {
+            let n = text.chars().count();
+            self.app.say(trf!("copied {n} characters", "copiados {n} caracteres"));
+        } else {
+            self.app.say(tr("could not copy", "no se pudo copiar"));
+        }
     }
 
     /// Send the event to the program in the tab if it asked for the mouse
@@ -549,6 +642,12 @@ impl Ui {
     fn handle(&mut self, ev: AppEvent) -> Result<()> {
         match ev {
             AppEvent::Term(Event::Key(k)) => {
+                // Cmd+C copies the mouse selection, and only that.
+                if k.code == ratatui::crossterm::event::KeyCode::Char('c') && k.modifiers == ratatui::crossterm::event::KeyModifiers::SUPER {
+                    self.copy_selection();
+                    return Ok(());
+                }
+                self.app.selection = None;
                 let ac = self.app_cursor();
                 self.app.alt_screen = self
                     .app
@@ -873,4 +972,16 @@ fn keys_debug() -> Result<()> {
     }
     ratatui::crossterm::terminal::disable_raw_mode()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(super::base64(b""), "");
+        assert_eq!(super::base64(b"f"), "Zg==");
+        assert_eq!(super::base64(b"fo"), "Zm8=");
+        assert_eq!(super::base64(b"foo"), "Zm9v");
+        assert_eq!(super::base64("hola ñ".as_bytes()), "aG9sYSDDsQ==");
+    }
 }

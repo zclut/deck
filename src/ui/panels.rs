@@ -394,6 +394,16 @@ pub fn terminal(f: &mut Frame, area: Rect, app: &App, terms: &Terminals, bordere
     match terms.screen(&tab.id) {
         Some(scr) => {
             screen::render(scr, inner, f.buffer_mut());
+            if let Some(sel) = app.selection.as_ref().filter(|s| s.tab == tab.id && !s.is_empty()) {
+                let buf = f.buffer_mut();
+                for r in 0..inner.height {
+                    for c in 0..inner.width {
+                        if sel.contains(r, c) {
+                            buf[(inner.x + c, inner.y + r)].set_style(Style::new().bg(theme::ACCENT).fg(Color::Black));
+                        }
+                    }
+                }
+            }
             let offset = scr.scrollback();
             if offset > 0 || app.mode == Mode::Scroll {
                 let badge = format!(" ↑ {offset} / {} ", scr.scrollback_len());

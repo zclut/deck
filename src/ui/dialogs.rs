@@ -423,6 +423,7 @@ pub fn help(f: &mut Frame, esc: crate::input::EscMode) {
     let term = term.into_iter().chain([
         ("C-a C-a", tr("send C-a", "mandar C-a")),
         ("C-a [ · S-PgUp", tr("history", "historial")),
+        (tr("drag · ⌘C", "arrastrar · ⌘C"), tr("select text · copy it", "seleccionar texto · copiarlo")),
         ("C-a z · C-a b", tr("zen · right panel", "zen · panel derecho")),
         ("C-a ?", tr("this help", "esta ayuda")),
     ]);

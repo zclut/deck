@@ -195,6 +195,31 @@ pub struct LayoutState {
 /// Ticks a flash message stays visible (tick = 100 ms).
 const FLASH_TICKS: u64 = 25;
 
+/// Text picked with the mouse in a tab, in screen cells (row, col). Cmd+C
+/// copies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub tab: crate::protocol::TabId,
+    pub anchor: (u16, u16),
+    pub head: (u16, u16),
+}
+
+impl Selection {
+    /// First and last cell, in reading order.
+    pub fn range(&self) -> ((u16, u16), (u16, u16)) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    pub fn contains(&self, row: u16, col: u16) -> bool {
+        let (a, b) = self.range();
+        (a..=b).contains(&(row, col))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct App {
     pub projects: Vec<Project>,
@@ -220,6 +245,8 @@ pub struct App {
     pub commit_draft: TextInput,
     /// Notify when an agent finishes or asks, if you are not looking.
     pub notify: bool,
+    /// Text being selected in the active tab.
+    pub selection: Option<Selection>,
     /// Plan usage of the agents, newest read.
     pub usage: Vec<crate::usage::Usage>,
     /// The sidebar cursor is on this project's header (not on a workspace).
@@ -267,6 +294,7 @@ impl App {
             commit_draft: TextInput::default(),
             notify: true,
             usage: Vec::new(),
+            selection: None,
             scroll_back: Mode::Navigation,
             alt_screen: false,
             header: None,
@@ -2888,6 +2916,15 @@ mod tests {
         key(&mut b, KeyCode::Char('n'));
         assert!(b.effects.is_empty());
         assert_eq!(b.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn selection_reads_in_order_either_way() {
+        let sel = Selection { tab: "t".into(), anchor: (3, 5), head: (1, 2) };
+        assert_eq!(sel.range(), ((1, 2), (3, 5)));
+        assert!(sel.contains(1, 2) && sel.contains(2, 0) && sel.contains(3, 5));
+        assert!(!sel.contains(1, 1) && !sel.contains(3, 6));
+        assert!(Selection { tab: "t".into(), anchor: (1, 1), head: (1, 1) }.is_empty());
     }
 
     #[test]
