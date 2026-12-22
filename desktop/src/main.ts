@@ -11,6 +11,7 @@ import { handleKey, matches, registerAction } from "./keymap";
 import { loadSettings, renderSettings } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
+import { decorate, emptyDirs, initFileOps, isEditing, loadEmptyDirs, menuItems } from "./fileops";
 
 // ── types from the backend ──────────────────────────────────────────────
 
@@ -598,6 +599,7 @@ function buildTree() {
     dirs.set(p, d);
     return d;
   };
+  for (const d of emptyDirs()) dirOf(d);
   for (const f of fileList) {
     const i = f.lastIndexOf("/");
     dirOf(i < 0 ? "" : f.slice(0, i)).kids.push({ name: f.slice(i + 1), path: f, dir: false, kids: [] });
@@ -627,7 +629,7 @@ async function loadFiles(force = false) {
   const ws = activeWs;
   if (!ws) return;
   if (!force && filesFor === ws && fileList.length) return renderExplorer();
-  const list = await invoke<string[]>("list_files", { path: ws }).catch(() => []);
+  const [list] = await Promise.all([invoke<string[]>("list_files", { path: ws }).catch(() => []), loadEmptyDirs(ws)]);
   if (ws !== activeWs) return;
   fileList = list;
   filesFor = ws;
@@ -637,6 +639,7 @@ async function loadFiles(force = false) {
 }
 
 function renderExplorer() {
+  if (isEditing()) return; // a name is being typed in the tree
   const box = $("explorer");
   const wsName = currentWs();
   $("explorer-root").textContent = wsName ? (wsName.worktree ? wsName.branch : wsName.name) : "";
@@ -664,6 +667,8 @@ function renderExplorer() {
     r.append(el("span", "nm", node.name));
     if (!node.dir && mark) r.append(el("span", "gm", mark));
     r.title = node.path;
+    r.dataset.path = node.path;
+    if (node.dir) r.dataset.dir = "1";
     r.onclick = () => {
       selPath = node.path;
       if (node.dir) toggleDir(node.path);
@@ -681,6 +686,7 @@ function renderExplorer() {
     frag.append(r);
   }
   box.replaceChildren(frag);
+  decorate();
 }
 
 function toggleDir(path: string, open?: boolean) {
@@ -743,9 +749,10 @@ function fileMenu(x: number, y: number, node: FNode) {
   item("Copiar ruta", "", () => copy(full));
   item("Copiar ruta relativa", "", () => copy(node.path));
   if (node.dir) item("Buscar en la carpeta", "", () => searchIn(node.path));
-  m.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
-  m.style.top = `${Math.min(y, window.innerHeight - 200)}px`;
+  menuItems(item, node);
   m.hidden = false;
+  m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - m.offsetHeight - 4)}px`;
 }
 document.addEventListener("mousedown", (e) => {
   if (!$("ctx").contains(e.target as Node)) $("ctx").hidden = true;
@@ -1327,6 +1334,27 @@ window.addEventListener("focus", () => {
 setInterval(loadUsage, 5 * 60 * 1000);
 
 loadSettings().then(drawSide);
+initFileOps({
+  ws: () => activeWs,
+  sel: () => selPath,
+  select: (p) => (selPath = p),
+  expanded: () => expanded,
+  saveExpanded,
+  render: renderExplorer,
+  reload: () => loadFiles(true),
+  refreshGit,
+  openPath: (rel) => openPath(rel),
+  pasteToTerminal: (text) => {
+    const t = activeTab ? terms.get(activeTab) : undefined;
+    if (!t) return false;
+    t.term.paste(text);
+    t.term.focus();
+    return true;
+  },
+  toast,
+  confirm: confirmBox,
+});
+
 reload().then(() => {
   if (!sideHidden() && curSide === "explorer") loadFiles();
   refreshGit();
