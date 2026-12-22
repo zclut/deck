@@ -2891,22 +2891,23 @@ mod tests {
     fn new_project_and_add_folder() {
         let mut a = app();
         key(&mut a, KeyCode::Char('p'));
-        for c in "/tmp/x".chars() {
+        // A folder that doesn't exist: no suggestions get in the way.
+        for c in "/nonexistent-deck/x".chars() {
             key(&mut a, KeyCode::Char(c));
         }
         key(&mut a, KeyCode::Enter);
-        assert_eq!(a.effects, vec![Effect::NewProject { name: "x".into(), path: "/tmp/x".into() }]);
+        assert_eq!(a.effects, vec![Effect::NewProject { name: "x".into(), path: "/nonexistent-deck/x".into() }]);
         let folder = a.projects[0].folders[0].clone();
         a.add_project("nuevo".into(), folder.clone());
         assert_eq!(a.project, a.projects.len() - 1);
         assert_eq!(a.projects[a.project].name, "nuevo");
 
         key(&mut a, KeyCode::Char('a'));
-        for c in "/tmp/y".chars() {
+        for c in "/nonexistent-deck/y".chars() {
             key(&mut a, KeyCode::Char(c));
         }
         key(&mut a, KeyCode::Enter);
-        assert_eq!(a.effects.last(), Some(&Effect::AddFolder { path: "/tmp/y".into() }));
+        assert_eq!(a.effects.last(), Some(&Effect::AddFolder { path: "/nonexistent-deck/y".into() }));
         a.add_folder(folder.clone());
         assert!(a.flash.is_some(), "duplicate folder rejected");
         let mut other = folder;

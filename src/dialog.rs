@@ -384,6 +384,8 @@ pub struct PathInput {
     home: PathBuf,
     /// Still the suggested start: typing `/` or `~` replaces it.
     fresh: bool,
+    /// A suggestion was chosen with ↑↓ since the last edit.
+    picked: bool,
 }
 
 impl PathInput {
@@ -393,7 +395,7 @@ impl PathInput {
     }
 
     pub fn with_home(start: &str, home: PathBuf) -> Self {
-        let mut p = PathInput { input: TextInput::new(start), suggestions: vec![], selected: 0, home, fresh: true };
+        let mut p = PathInput { input: TextInput::new(start), suggestions: vec![], selected: 0, home, fresh: true, picked: false };
         p.refresh();
         p
     }
@@ -418,6 +420,7 @@ impl PathInput {
 
     pub fn refresh(&mut self) {
         self.selected = 0;
+        self.picked = false;
         self.suggestions.clear();
         let (dir, prefix) = self.parts();
         if dir.is_empty() {
@@ -472,20 +475,34 @@ impl PathInput {
     }
 
     /// What Enter accepts: the typed path if it is a folder, else the
-    /// picked suggestion, else the typed text.
+    /// suggestion if it was chosen with ↑↓ or starts with what was typed
+    /// (not one that merely contains a letter of it), else the typed text.
     pub fn value(&self) -> String {
         let typed = self.input.value.trim();
         if typed.is_empty() || self.expand(typed).is_dir() {
             return typed.to_string();
         }
-        self.with_selected().unwrap_or_else(|| typed.to_string())
+        let completes = self
+            .suggestions
+            .get(self.selected)
+            .is_some_and(|s| s.name.to_lowercase().starts_with(&self.parts().1.to_lowercase()));
+        match self.with_selected() {
+            Some(v) if self.picked || completes => v,
+            _ => typed.to_string(),
+        }
     }
 
     /// ↑↓ and editing keys; false if the key is neither.
     pub fn handle(&mut self, key: &KeyEvent) -> bool {
         match key.code {
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected = (self.selected + 1).min(self.suggestions.len().saturating_sub(1)),
+            KeyCode::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                self.picked = true;
+            }
+            KeyCode::Down => {
+                self.selected = (self.selected + 1).min(self.suggestions.len().saturating_sub(1));
+                self.picked = true;
+            }
             _ => {
                 if self.fresh && matches!(key.code, KeyCode::Char('/' | '~')) {
                     self.input.set("");
@@ -894,5 +911,28 @@ mod tests {
         let mut e = TextInput::new("  ");
         assert_eq!(handle_text(&mut e, &k(KeyCode::Enter)), Outcome::Continue);
         assert_eq!(handle_text(&mut e, &k(KeyCode::Esc)), Outcome::Cancel);
+    }
+
+    #[test]
+    fn enter_keeps_the_typed_path_over_unrelated_suggestions() {
+        let d = crate::testutil::TempDir::new();
+        for n in ["systemd-xyz", "xenial", "work"] {
+            std::fs::create_dir_all(d.0.join(n)).unwrap();
+        }
+        let base = format!("{}/", d.0.display());
+        let mut p = PathInput::with_home(&base, d.0.clone());
+        for c in "x".chars() {
+            p.handle(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(p.value(), format!("{base}xenial/"), "a suggestion that starts like it completes it");
+        for c in "q".chars() {
+            p.handle(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(p.value(), format!("{base}xq"), "nothing starts with xq: the typed path");
+        let mut p = PathInput::with_home(&base, d.0.clone());
+        p.handle(&KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert_eq!(p.value(), format!("{base}y"), "systemd-xyz only contains it");
+        p.handle(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(p.value(), format!("{base}systemd-xyz/"), "unless chosen with ↑↓");
     }
 }
