@@ -34,7 +34,7 @@ button.primary:hover { filter: brightness(1.1); }
 button.danger { background: var(--err); color: #fff; }
 button.icon { padding: 2px 8px; font-size: 15px; }
 input, textarea { font: inherit; color: var(--text); background: var(--bg-2); border: 1px solid var(--line-2);
-  border-radius: var(--radius); padding: 8px 10px; outline: none; width: 100%; -webkit-user-select: text; user-select: text; }
+  border-radius: var(--radius); padding: 8px 10px; outline: none; width: 100%; min-height: 36px; font-size: 13px; -webkit-user-select: text; user-select: text; }
 input:focus, textarea:focus { border-color: var(--accent); }
 textarea { resize: vertical; }
 .muted { color: var(--text-3); }

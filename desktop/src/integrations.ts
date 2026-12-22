@@ -63,12 +63,13 @@ export function coversTemplate(label: string): boolean {
 
 /// Entries for the "new tab" menu.
 export function menuEntries(): { icon: HTMLElement; label: string; sub: string; go: () => void }[] {
+  // Only agents whose program is installed (⌘T must not offer the others).
   return integrations
-    .filter((i) => i.command.trim())
+    .filter((i) => i.command.trim() && i.found !== false)
     .map((i) => ({
       icon: integrationIcon(i)!,
       label: i.name,
-      sub: i.found ? "" : "no encontrado",
+      sub: "",
       go: () => integrationTab(i.id),
     }));
 }

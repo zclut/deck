@@ -20,6 +20,13 @@ import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
+// In development, page errors go to the terminal running `cargo tauri dev`.
+if (import.meta.env.DEV) {
+  const send = (msg: string) => invoke("dev_log", { msg }).catch(() => {});
+  window.addEventListener("error", (e) => send(`${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => send(`unhandled: ${e.reason?.stack ?? e.reason}`));
+}
+
 // ── types from the backend ──────────────────────────────────────────────
 
 type AgentState = "idle" | "working" | "waiting" | "done";

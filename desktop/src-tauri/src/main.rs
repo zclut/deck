@@ -354,6 +354,14 @@ fn close_tab(b: State<Backend>, id: String) -> Res<()> {
     b.save(&projects, active)
 }
 
+/// Errors of the page, printed where `cargo tauri dev` runs (debug builds).
+#[tauri::command]
+fn dev_log(msg: String) {
+    if cfg!(debug_assertions) {
+        eprintln!("[page] {msg}");
+    }
+}
+
 /// Move a tab to position `to` of its workspace (drag in the tab bar).
 #[tauri::command]
 fn move_tab(b: State<Backend>, id: String, to: usize) -> Res<()> {
@@ -720,7 +728,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, select_tab, git_status, stage, commit,
+            tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create,
             commands::commands_list, commands::command_add, commands::command_tab,

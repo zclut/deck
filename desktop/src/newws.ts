@@ -60,7 +60,7 @@ export async function openNewWorkspace(repo?: string) {
 
   const agent = el("select");
   agent.append(Object.assign(el("option", "", "Solo una shell"), { value: "" }));
-  for (const i of integrations.filter((i) => i.command.trim())) agent.append(Object.assign(el("option", "", i.name), { value: i.id }));
+  for (const i of integrations.filter((i) => i.command.trim() && i.found !== false)) agent.append(Object.assign(el("option", "", i.name), { value: i.id }));
   agent.value = localStorage.getItem("newws.agent") ?? "";
   if (agent.selectedIndex < 0) agent.value = "";
 
