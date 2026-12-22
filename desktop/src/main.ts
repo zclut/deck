@@ -18,6 +18,7 @@ import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntrie
 import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
+import { installDropdowns } from "./dropdown";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -25,7 +26,22 @@ if (import.meta.env.DEV) {
   const send = (msg: string) => invoke("dev_log", { msg }).catch(() => {});
   window.addEventListener("error", (e) => send(`${e.message} @ ${e.filename}:${e.lineno}`));
   window.addEventListener("unhandledrejection", (e) => send(`unhandled: ${e.reason?.stack ?? e.reason}`));
+  send("page loaded");
+  // Which element a click in a modal reaches (to find what eats them).
+  const who = (n: EventTarget | null) => {
+    const e = n as HTMLElement | null;
+    return e?.tagName ? `${e.tagName.toLowerCase()}${e.id ? "#" + e.id : ""}${e.className && typeof e.className === "string" ? "." + e.className.split(" ").join(".") : ""}` : String(n);
+  };
+  for (const type of ["mousedown", "mouseup", "click"])
+    window.addEventListener(type, (e) => {
+      const m = e as MouseEvent;
+      if (!document.querySelector(".bot-wrap, .nw-modal")) return;
+      send(`${type} target=${who(m.target)} "${(m.target as HTMLElement)?.textContent?.slice(0, 20)}" modals=${document.querySelectorAll(".overlay:not([hidden])").length}`);
+      if (type === "click") setTimeout(() => send(`  after click: modals=${document.querySelectorAll(".overlay:not([hidden])").length} wraps=${document.querySelectorAll(".bot-wrap").length}`), 150);
+    }, true);
 }
+
+installDropdowns();
 
 // ── types from the backend ──────────────────────────────────────────────
 
