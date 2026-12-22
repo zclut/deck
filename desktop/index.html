@@ -8,27 +8,20 @@
   </head>
   <body>
     <div id="app">
-      <header id="titlebar" data-tauri-drag-region>
-        <div class="views" role="tablist">
-          <button id="view-ws" class="on" title="Workspace (⌘1… tabs)">Workspace</button>
-          <button id="view-board" title="Tablero de agentes (⌘E)">Tablero</button>
-        </div>
-        <div class="spacer" data-tauri-drag-region></div>
-        <div id="usage" data-tauri-drag-region></div>
-        <button id="toggle-side" class="icon" title="Panel derecho (⌘\)">◧</button>
-      </header>
-
       <section id="ws-view">
         <nav id="sidebar">
-          <div class="side-title">Projects</div>
+          <div class="drag-strip" data-tauri-drag-region></div>
+          <div class="side-title" data-tauri-drag-region>Projects</div>
           <div id="tree"></div>
         </nav>
         <main id="main">
-          <div id="tabbar">
+          <div id="tabbar" data-tauri-drag-region>
             <div id="tabs"></div>
             <button id="new-tab" class="icon" title="Nueva tab (⌘T)">+</button>
+            <div class="spacer" data-tauri-drag-region></div>
           </div>
           <div id="term-host"></div>
+          <div id="page-host" hidden></div>
           <div id="term-empty" class="empty">
             <p>Sin tabs en este workspace.</p>
             <p class="muted">⌘T para abrir claude, codex o una shell.</p>
@@ -37,11 +30,7 @@
         </main>
         <aside id="side">
           <div id="side-grip" title="Arrastra para cambiar el ancho"></div>
-          <div class="seg">
-            <button id="side-explorer" title="Explorer (⌘⇧E)">Explorer</button>
-            <button id="side-search" title="Search (⌘⇧F)">Search</button>
-            <button id="side-changes" class="on" title="Changes (⌘⇧G)">Changes <span id="changes-count"></span></button>
-          </div>
+          <div id="side-head" data-tauri-drag-region></div>
           <div id="explorer-pane" class="pane" hidden>
             <div class="pane-head">
               <span id="explorer-root" class="grow"></span>
@@ -70,19 +59,15 @@
             </div>
           </div>
         </aside>
+        <nav id="activity" data-tauri-drag-region></nav>
       </section>
 
-      <section id="board-view" hidden>
-        <div id="board-filters">
-          <button data-f="all" class="on">Todos</button>
-          <button data-f="working">Trabajando <span></span></button>
-          <button data-f="waiting">Esperan <span></span></button>
-        </div>
-        <div id="board"></div>
-        <div id="board-empty" class="empty" hidden>
-          <p>No hay consolas abiertas.</p>
-        </div>
-      </section>
+      <footer id="statusbar">
+        <div id="status-left"></div>
+        <div class="spacer"></div>
+        <div id="usage"></div>
+        <button id="open-settings" class="sb-item" title="Ajustes (⌘,)">⚙</button>
+      </footer>
 
       <div id="menu" class="popup" hidden></div>
       <div id="quick-wrap" class="overlay" hidden>
