@@ -217,6 +217,83 @@ fn files() -> Vec<PathBuf> {
         .to_vec()
 }
 
+/// The changes panel's commit history, first commit unfolded.
+fn show_history(app: &mut App) {
+    key(app, KeyCode::Char('H'));
+    let root = app.side.root.clone().unwrap();
+    let Some((root, skip)) = app.side.history.want(&root) else { return };
+    let commit = |c: char, subject: &str, author: &str, date: &str, refs: &[&str]| {
+        json!({ "hash": c.to_string().repeat(40), "short": c.to_string().repeat(7), "subject": subject, "author": author, "date": date, "refs": refs })
+    };
+    let page = json!([
+        commit('a', "feat: cart total with tax", "ana", "2 minutes ago", &["HEAD -> feat/shopping-cart"]),
+        commit('b', "feat: add items to the cart", "ana", "3 hours ago", &[]),
+        commit('c', "fix: rate limit per user", "luis", "yesterday", &["dev", "tag: v0.4.0"]),
+        commit('d', "refactor: split the routes", "luis", "2 days ago", &[]),
+        commit('e', "chore: bump axum", "ana", "4 days ago", &[]),
+        commit('f', "docs: how to run the tests", "luis", "last week", &[]),
+    ]);
+    app.side.history.loaded(&root, skip, Ok(page));
+}
+
+/// Open the selected commit's files.
+fn unfold_commit(app: &mut App) {
+    key(app, KeyCode::Enter);
+    let Some((root, hash)) = app.side.history.root.clone().zip(app.side.history.commits.first().map(|c| c.hash.clone())) else { return };
+    let files = json!([
+        {"path": "src/cart/mod.rs", "orig": null, "mark": "M", "added": 42, "removed": 3},
+        {"path": "src/routes/cart.rs", "orig": null, "mark": "M", "added": 18, "removed": 0},
+        {"path": "migrations/0007_cart.sql", "orig": null, "mark": "A", "added": 18, "removed": 0},
+    ]);
+    app.side.history.files_loaded(&root, &hash, Ok(files));
+}
+
+/// Made-up bots and scheduled tasks, in a folder of their own.
+fn automations(app: &mut App) {
+    use crate::automation::{Action, Bot, Run, Schedule, save_bots, save_schedules};
+    use crate::cron::{When, now};
+    let dir = std::env::temp_dir().join("deck-shots/config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bot = |id: &str, name: &str, agent: &str, args: &str, prompt: &str| Bot {
+        id: id.into(),
+        name: name.into(),
+        agent: agent.into(),
+        prompt: prompt.into(),
+        args: args.into(),
+        workspace: None,
+    };
+    let bots = [
+        bot("review", "Reviewer", "claude", "--model opus", "Review the changes on this branch and list real bugs"),
+        bot("tests", "Test writer", "codex", "", "Add the tests that the last commit is missing"),
+        bot("docs", "Docs keeper", "claude", "--model haiku", "Bring the README up to date with the code"),
+    ];
+    save_bots(&dir, &bots).unwrap();
+    let t = now();
+    let task = |id: &str, name: &str, when: When, action: Action, enabled: bool, next: i64| Schedule {
+        id: id.into(),
+        name: name.into(),
+        enabled,
+        when,
+        action,
+        workspace: Some(PathBuf::from(CART)),
+        reuse_tab: true,
+        catch_up: false,
+        last_run: Some(t - 3600),
+        next_run: enabled.then_some(t + next),
+        history: vec![Run { at: t - 3600, manual: false, tab: None, code: Some(0), error: None }],
+    };
+    let tasks = [
+        task("a", "Morning review", When::Weekdays { at: "09:00".into() }, Action::Bot { bot: "review".into() }, true, 40_000),
+        task("b", "Update deps", When::Cron { expr: "0 8 * * 1".into() }, Action::Command { command: "cargo update".into() }, true, 200_000),
+        task("c", "Run the tests", When::Every { minutes: 120 }, Action::Command { command: "cargo test".into() }, true, 3_600),
+        task("d", "Refresh docs", When::Daily { at: "18:30".into() }, Action::Bot { bot: "docs".into() }, false, 0),
+    ];
+    save_schedules(&dir, &tasks).unwrap();
+    app.auto.dir = Some(dir);
+}
+
+const README_MD: &str = "# shop-backend\n\nThe store's API, in Rust.\n\n## Cart\n\n- `GET /cart` returns the **subtotal** and the **total** with tax\n- `POST /cart/items` adds a product\n\n| Route | Auth | Since |\n| --- | --- | --- |\n| `/cart` | yes | 0.4 |\n| `/products` | no | 0.1 |\n\n```rust\nlet total = cart.total(store.tax);\n```\n\n> Prices are stored in cents.\n";
+
 #[test]
 #[ignore]
 fn shots() {
@@ -242,6 +319,14 @@ fn shots() {
     typ(&mut app, "feat: cart total with tax");
     rec.snap(&app, 0);
     rec.save(&dir, "commit");
+
+    // Still: scheduled tasks.
+    let (mut app, terms) = world();
+    rec.terms = terms;
+    automations(&mut app);
+    key(&mut app, KeyCode::Char('A'));
+    rec.snap(&app, 0);
+    rec.save(&dir, "automations");
 
     // The demo GIF.
     let (mut app, terms) = world();
@@ -278,6 +363,20 @@ fn shots() {
             rec.snap(&app, 90);
         }
     }
+    rec.snap(&app, 1500);
+    key(&mut app, KeyCode::Esc);
+    show_history(&mut app);
+    rec.snap(&app, 1300);
+    unfold_commit(&mut app);
+    rec.snap(&app, 1900);
+    app.open_markdown(PathBuf::from("README.md"), Ok(README_MD.into()));
+    rec.snap(&app, 2200);
+    key(&mut app, KeyCode::Esc);
+    automations(&mut app);
+    key(&mut app, KeyCode::Char('B'));
+    rec.snap(&app, 1700);
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('A'));
     rec.snap(&app, 2500);
     rec.save(&dir, "demo");
 }

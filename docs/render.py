@@ -128,7 +128,7 @@ def rounded(img, radius):
 
 
 def main(src, dst):
-    for name in ["hero", "palette", "commit"]:
+    for name in ["hero", "palette", "commit", "automations"]:
         data = json.load(open(os.path.join(src, f"{name}.json")))
         p = Painter(data["cols"], data["rows"], 28)
         img = rounded(p.frame(data["frames"][0]["rows"]), 24)
