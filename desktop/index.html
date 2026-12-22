@@ -11,9 +11,21 @@
       <section id="ws-view">
         <nav id="sidebar">
           <div class="drag-strip" data-tauri-drag-region></div>
+          <div class="lnav">
+            <button id="nav-search" class="lnav-search" title="Ir a workspace, tab o fichero (⌘K)">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+              <span>Search</span><kbd>⌘K</kbd>
+            </button>
+            <button id="nav-auto" class="lnav-item" title="Tareas programadas">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><circle cx="16.5" cy="16.5" r="3.2" fill="var(--bg-1)"/><path d="M16.5 15.2v1.4l.9.7"/></svg>
+              <span>Automations</span>
+            </button>
+          </div>
           <section class="lsec" id="lsec-bots"><div id="bots-pane" class="pane"></div></section>
-          <section class="lsec" id="lsec-tasks"><div id="tasks-pane" class="pane"></div></section>
-          <div class="side-title" data-tauri-drag-region>Projects</div>
+          <div class="lsec-head" data-tauri-drag-region>
+            <span class="grow">Projects</span>
+            <button id="add-project" class="lsec-btn" title="Nuevo proyecto desde una carpeta">+</button>
+          </div>
           <div id="tree"></div>
         </nav>
         <main id="main">
@@ -21,7 +33,7 @@
             <div id="tabs"></div>
             <button id="new-tab" class="icon" title="Nueva tab (⌘T)">+</button>
             <div class="spacer" data-tauri-drag-region></div>
-            <button id="cmd-btn" title="Comandos personalizados"><span class="plus">+</span> Command</button>
+            <button id="cmd-btn" title="Comandos personalizados"><span class="plus">+</span><span class="lbl">Command</span></button>
           </div>
           <div id="term-host"></div>
           <div id="page-host" hidden></div>
@@ -63,6 +75,7 @@
         <button id="open-settings" class="sb-item" title="Ajustes (⌘,)">⚙</button>
       </footer>
 
+      <div id="parking" hidden><div id="tasks-pane" class="pane"></div></div>
       <div id="menu" class="popup" hidden></div>
       <div id="quick-wrap" class="overlay" hidden>
         <div id="quick" class="finder">

@@ -213,11 +213,18 @@ function confirmBox(text: string, yes = "Cerrar"): Promise<boolean> {
 function renderTree() {
   const root = $("tree");
   root.replaceChildren();
-  for (const p of tree.projects) {
+  tree.projects.forEach((p, pi) => {
     const box = el("div", "project");
     const head = el("div", "row project-name");
     const folded = collapsed.has(p.name);
     head.append(el("span", "chev", folded ? "▸" : "▾"), el("span", "grow", p.name));
+    const addF = el("button", "row-btn", "+");
+    addF.title = `Añadir carpeta a «${p.name}»`;
+    addF.onclick = (e) => {
+      e.stopPropagation();
+      addFolder(pi);
+    };
+    head.append(addF);
     const waiting = p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((t) => agentOf(t) === "waiting")));
     if (waiting) head.append(el("span", "dot waiting"));
     head.onclick = () => {
@@ -253,6 +260,11 @@ function renderTree() {
       }
     }
     root.append(box);
+  });
+  if (!tree.projects.length) {
+    const empty = el("button", "lnav-new", "+ Nuevo proyecto");
+    empty.onclick = () => addProject();
+    root.append(empty);
   }
 }
 
@@ -451,7 +463,15 @@ function showTerm() {
     );
     bar.classList.add("show");
   }
-  if (!diffActive()) t.term.focus();
+  if (!diffActive() && !typingElsewhere()) t.term.focus();
+}
+
+/// True while a field outside the terminals has the keyboard (⌘P, ⌘K,
+/// forms, renames): redraws must not steal it.
+function typingElsewhere() {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || a.closest(".xterm")) return false;
+  return a.matches("input, textarea, select, [contenteditable]") || !!a.closest(".overlay:not([hidden]), .popup:not([hidden])");
 }
 
 function restart(id: string) {
@@ -538,7 +558,7 @@ async function commandsMenu(anchor: HTMLElement) {
     };
     m.append(it);
   }
-  if (!list.length) m.append(el("div", "sep", "Sin comandos guardados"));
+  if (!list.length) m.append(el("div", "menu-empty", "Aún no hay comandos guardados"));
   if (warning) m.append(el("div", "sep", warning));
   m.append(el("div", "sep"));
   const add = el("div", "item");
@@ -1282,17 +1302,37 @@ initTasks($("tasks-pane"));
 renderBots();
 renderTasks();
 
-// Bots and Tareas fold from their header, like VS Code's sidebar sections.
-for (const id of ["lsec-bots", "lsec-tasks"]) {
-  const sec = $(id);
-  if (localStorage.getItem(id) === "0") sec.classList.add("folded");
-  sec.addEventListener("click", (e) => {
-    const t = e.target as HTMLElement;
-    if (!t.closest(".pane-head") || t.closest("button")) return;
-    sec.classList.toggle("folded");
-    localStorage.setItem(id, sec.classList.contains("folded") ? "0" : "1");
-  });
+// Left sidebar: Search, Automations, Bots, Projects (+).
+const tasksPane = $("tasks-pane");
+$("nav-search").onclick = () => openPalette();
+$("nav-auto").onclick = () => openPage("automations");
+
+async function addProject() {
+  const path = await invoke<string | null>("pick_folder", { prompt: "Carpeta del nuevo proyecto" }).catch((e) => (toast(e), null));
+  if (!path) return;
+  try {
+    const ws = await invoke<string>("project_add", { path, name: null });
+    await reload();
+    selectWs(ws);
+    toast(`Proyecto «${path.split("/").pop()}» añadido`);
+  } catch (e) {
+    toast(e);
+  }
 }
+async function addFolder(project: number) {
+  const name = tree.projects[project]?.name ?? "";
+  const path = await invoke<string | null>("pick_folder", { prompt: `Carpeta para añadir a «${name}»` }).catch((e) => (toast(e), null));
+  if (!path) return;
+  try {
+    const ws = await invoke<string>("folder_add", { project, path });
+    collapsed.delete(name);
+    await reload();
+    selectWs(ws);
+  } catch (e) {
+    toast(e);
+  }
+}
+$("add-project").onclick = () => addProject();
 
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
@@ -1337,6 +1377,16 @@ drawSide();
 
 const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLElement) => void }> = {
   settings: { title: "Ajustes", icon: ICON.gear, render: (host) => renderSettings(host) },
+  automations: {
+    title: "Automations",
+    icon: ICON.clock,
+    render: (host) => {
+      const wrap = el("div", "auto-page");
+      wrap.append(tasksPane);
+      host.replaceChildren(wrap);
+      renderTasks();
+    },
+  },
 };
 
 function openPage(id: string) {

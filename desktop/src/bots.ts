@@ -44,17 +44,16 @@ export async function runBot(id: string) {
 
 export function renderBots() {
   if (!pane) return;
+  const blank = () => edit({ id: "", name: "", agent: integrations.find((i) => i.command.trim())?.id ?? "", prompt: "", args: "", workspace: null });
   const head = el("div", "pane-head");
-  head.append(
-    el("span", "grow", "Bots"),
-    button("＋", "Nuevo bot", () => edit({ id: "", name: "", agent: integrations.find((i) => i.command.trim())?.id ?? "", prompt: "", args: "", workspace: null })),
-    button("⚙", "Agentes (integraciones)…", () => openAgentsEditor()),
-  );
+  head.append(el("span", "grow", "Bots"), button("+", "Nuevo bot", blank, "lsec-btn"));
   const body = el("div", "auto-body");
   if (editing) body.append(form(editing));
   else if (!bots.length) {
-    body.append(el("p", "auto-empty", "Un bot guarda un agente con un prompt concreto. Ejecútalo con un clic o prográmalo en Tareas."));
-    body.append(button("Crear bot", "", () => edit({ id: "", name: "", agent: integrations.find((i) => i.command.trim())?.id ?? "", prompt: "", args: "", workspace: null }), "primary"));
+    const add = el("button", "lnav-new", "+ New bot");
+    add.title = "Un bot guarda un agente con un prompt concreto. Ejecútalo con un clic o prográmalo en Automations.";
+    add.onclick = blank;
+    body.append(add);
   } else {
     for (const b of bots) {
       const ag = integration(b.agent);
