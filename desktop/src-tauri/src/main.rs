@@ -780,7 +780,7 @@ fn main() {
             scm_cmds::scm_status, scm_cmds::scm_stage, scm_cmds::scm_unstage, scm_cmds::scm_stage_all,
             scm_cmds::scm_unstage_all, scm_cmds::scm_discard, scm_cmds::scm_commit, scm_cmds::scm_models,
             scm_cmds::scm_generate, scm_cmds::scm_pull, scm_cmds::scm_push, scm_cmds::scm_sync, scm_cmds::scm_fetch,
-            scm_cmds::scm_diff, scm_cmds::scm_branches, scm_cmds::scm_checkout
+            scm_cmds::scm_diff, scm_cmds::scm_branches, scm_cmds::scm_checkout, scm_cmds::scm_log, scm_cmds::scm_commit_files,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deck");

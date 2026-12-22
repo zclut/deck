@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { closeActiveDiff, diffActive, diffTabs, initDiff, leaveDiff, openDiff, refreshDiff } from "./diffview";
 import { iconBtn, svg } from "./icons";
+import { initHistory, refreshHistory } from "./history";
 import "./scm.css";
 
 export { closeActiveDiff, diffActive, diffTabs, leaveDiff };
@@ -135,6 +136,12 @@ export function initScm(h0: ScmHost) {
   groupsBox = h("div", "scm-groups");
   body.append(input, actions, branchLine, groupsBox);
   pane.append(head, progress, body);
+  initHistory(pane, {
+    ws: () => host.ws(),
+    toast: (m) => host.toast(m),
+    fileIcon: (n) => host.fileIcon(n),
+    menu: (x, y, items) => menu(x, y, items),
+  });
   render();
 }
 
@@ -186,6 +193,7 @@ export async function refreshScm() {
   host.onBranch?.(st ? { branch: st.branch, ahead: st.ahead, behind: st.behind } : null);
   render();
   refreshDiff();
+  refreshHistory();
 }
 
 /// Run a backend command on the workspace, then look again.

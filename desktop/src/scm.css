@@ -124,3 +124,35 @@
 .dv-ruler i.add { background: rgba(155, 185, 85, .75); }
 .dv-ruler i.del { background: rgba(255, 70, 70, .75); }
 .dv-ruler i.chg { background: linear-gradient(90deg, rgba(255, 70, 70, .75) 50%, rgba(155, 185, 85, .75) 50%); }
+
+/* history: folds open from the bottom of the view */
+.scm-hist { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); position: relative; min-height: 0; }
+.scm-hist.open { height: var(--hist-h, 40%); }
+.scm-hist-grip { position: absolute; left: 0; right: 0; top: -3px; height: 6px; z-index: 2; }
+.scm-hist.open .scm-hist-grip { cursor: ns-resize; }
+.scm-hist.open .scm-hist-grip:hover { background: var(--accent); opacity: .5; }
+.scm-hist-head { flex: none; text-transform: uppercase; font-size: 11px; font-weight: 600; }
+.scm-hist-head .nm { flex: 1; }
+.scm-hist-list { display: none; flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 8px; }
+.scm-hist.open .scm-hist-list { display: block; }
+.scm-hist-more { padding: 6px 20px; color: var(--text-3); font-size: 12px; }
+.scm-commit { gap: 6px; padding-left: 12px; padding-right: 10px; }
+.scm-commit .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scm-commit .dir { flex: 1 1 0; min-width: 0; color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.scm-graph { position: relative; width: 12px; align-self: stretch; flex: none; }
+.scm-graph::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: #3794ff; opacity: .55; }
+.scm-graph.first::before { top: 50%; }
+.scm-graph.last::before { bottom: 50%; }
+.scm-graph::after { content: ""; position: absolute; left: 2px; top: calc(50% - 4px); width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--bg-1, #181818); border: 2px solid #3794ff; }
+.scm-graph.merge::after { background: #3794ff; }
+.scm-commit.open .scm-graph::after { background: #3794ff; }
+.scm-ref { flex: none; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.scm-ref.head, .scm-ref.local { background: rgba(55, 148, 255, .2); color: #8cc4ff; }
+.scm-ref.remote { background: rgba(160, 120, 255, .18); color: #c3a8ff; }
+.scm-ref.tag { background: rgba(226, 192, 141, .18); color: #e2c08d; }
+.scm-commit-files { padding-bottom: 4px; }
+.scm-commit-body { padding: 2px 12px 6px 34px; color: var(--text-2); font-size: 12px; white-space: pre-wrap; }
+.scm-num { flex: none; font: 11px var(--mono); margin-left: 6px; display: inline-flex; gap: 4px; }
+.scm-num .add { color: #81b88b; }
+.scm-num .del { color: #c74e39; }
+body.resizing-v, body.resizing-v * { cursor: ns-resize !important; user-select: none; }

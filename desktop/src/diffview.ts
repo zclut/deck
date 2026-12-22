@@ -75,7 +75,8 @@ export function leaveDiff() {
 }
 
 export function tabLabel(t: DiffTarget) {
-  return `${base(t.path)} (${SUFFIX[t.section] ?? t.section})`;
+  const commit = t.section.startsWith("commit:") ? t.section.slice(7, 14) : null;
+  return `${base(t.path)} (${commit ?? SUFFIX[t.section] ?? t.section})`;
 }
 
 /// Open (or show) the diff of a change. A single click opens a preview
@@ -243,7 +244,9 @@ function render(first: boolean) {
       }),
     );
   acts.append(toggleBtn());
-  if (p.section === "staged") acts.append(iconBtn("remove", "Dejar de almacenar provisionalmente los cambios", () => host.stage(p.path, false)));
+  if (p.section.startsWith("commit:")) {
+    /* a past commit: nothing to stage */
+  } else if (p.section === "staged") acts.append(iconBtn("remove", "Dejar de almacenar provisionalmente los cambios", () => host.stage(p.path, false)));
   else acts.append(iconBtn("add", "Almacenar cambios provisionalmente", () => host.stage(p.path, true)));
   if (right.exists) acts.append(iconBtn("open", "Abrir archivo", () => host.openPath(p.path)));
   head.append(title, acts);
