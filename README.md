@@ -1,0 +1,164 @@
+<div align="center">
+
+# ◈ Deck
+
+**A terminal home for your coding agents.**
+
+Run Claude Code, Codex and your shells side by side, organized by project and git worktree. Deck shows which agent is working, which one needs you, and what changed, all in one keyboard-driven TUI.
+
+<img src="docs/demo.gif" alt="Deck demo: moving between workspaces, answering an agent, searching and committing" width="100%">
+
+</div>
+
+---
+
+## Why
+
+Running several agents at once usually means a dozen terminal tabs, a few worktrees you have to keep track of, and constantly checking which agent has finished. Deck puts all of that in one place:
+
+- **Projects → folders → workspaces → tabs.** A project groups repos (say `backend` and `frontend`). Each repo has workspaces: the main checkout plus one git worktree per branch. Each workspace has its own tabs.
+- **Agents stay alive.** A small daemon owns every process. Close Deck, reopen it later, and your agents are where you left them.
+- **You know who needs you.** Agents report their state through hooks: working, waiting for you, or done. Deck shows it in the sidebar and sends a macOS notification when you're looking elsewhere.
+
+## Features
+
+<img src="docs/hero.png" alt="Deck main view" width="100%">
+
+- 🌳 **Foldable project tree** with every project visible at once and per-workspace activity badges.
+- 🌿 **Git worktrees built in.** `w` creates a branch in its own worktree at `<repo>-wt/<branch>`. `X` removes it, and refuses while it has uncommitted changes.
+- 🤖 **Agent aware.** Detects `claude`, `codex`, `gemini`, `opencode`, `aider`… in your `$PATH`.
+  - Claude Code and Codex report *working / waiting / done* through hooks. Deck passes them with `--settings`, so your own config is never touched.
+  - Claude conversations come back with `claude --resume` when a tab restarts.
+- 🔔 **Notifications** (OSC 9, shown by Ghostty and iTerm2) when an agent finishes or asks for permission and you're not looking at it.
+- ♻️ **Persistent sessions.** Processes live in a daemon, so detaching keeps them running and the scrollback (5000 lines) survives.
+- ⌘ **Command palette** (`Cmd+P` / `Ctrl+P`): files, tabs, workspaces, saved commands and actions, all fuzzy searchable.
+- 📝 **VS Code–style changes panel.** Stage, unstage and discard per file or per section, and write the commit message yourself or have an AI write it.
+- 🗂️ **File browser** with Nerd Font icons. Open files in your editor, or move them to the Trash with `Del`.
+- 💾 **Saved commands** (`c`), globally or per repo with `.deck.toml`.
+- 🖱️ **Mouse support**, zen mode (`z`), and English or Spanish UI.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/palette.png" alt="Command palette"></td>
+<td width="50%"><img src="docs/commit.png" alt="Commit from the changes panel"></td>
+</tr>
+<tr>
+<td align="center"><sub>Palette: jump to any file, tab or workspace</sub></td>
+<td align="center"><sub>Commit straight from the changes panel</sub></td>
+</tr>
+</table>
+
+## Install
+
+Deck is a single Rust binary. You need a recent stable Rust toolchain (edition 2024) and `git`.
+
+```bash
+git clone https://github.com/zclut/deck.git
+cd deck
+cargo install --path .
+```
+
+This puts `deck` in `~/.cargo/bin`, which should be on your `PATH`. Then run it from anywhere:
+
+```bash
+deck
+```
+
+For the best result use [Ghostty](https://ghostty.org) (or any terminal with the kitty keyboard protocol) and a [Nerd Font](https://www.nerdfonts.com). Without one, set `icons = "ascii"`.
+
+To uninstall:
+
+```bash
+deck kill-server        # stops the daemon and every process it runs
+cargo uninstall deck
+rm -rf ~/.config/deck   # optional: your projects and settings
+```
+
+## Usage
+
+Deck has two modes:
+
+- **Navigation**: move around projects, tabs and panels.
+- **Terminal**: your keys go to the program in the tab.
+
+Press `⏎` to enter a tab and `Esc` to come back. In full-screen programs like vim, `Esc` goes to the program; use `Ctrl+a Esc` to leave.
+
+| Key | Action |
+| --- | --- |
+| `↑↓` `j k` | Move between workspaces and projects |
+| `⏎` · `← →` | Enter a tab · switch tabs (on a project header: fold / unfold) |
+| `Cmd+P` · `Ctrl+P` | Command palette |
+| `n` · `x` · `r` | New · close · rename tab |
+| `c` · `s` | Run · save a command |
+| `w` · `X` | New workspace (git worktree) · delete workspace or remove project |
+| `p` · `a` | New project · add a folder to it |
+| `K` `J` · `⇧↑↓` | Move the project up / down |
+| `f` · `g` · `Tab` | Files panel · changes panel · cycle focus |
+| `e` · `Del` | Open in editor · move to Trash |
+| `+` `-` `space` · `d` · `S` | Stage · unstage · toggle · discard · stage all |
+| `C` | Commit (`Ctrl+G` generates the message with AI, `m` picks the model) |
+| `b` · `z` | Toggle right panel · zen mode |
+| `PgUp` | Scrollback of the tab |
+| `Ctrl+Tab` · `⌥← →` · `Ctrl+a 1-9` | Switch tabs from inside a tab |
+| `q` | Quit: detach (keep processes) or kill everything |
+| `?` | Help |
+
+## Configuration
+
+Deck writes a commented `~/.config/deck/config.toml` on first run. The most useful options:
+
+```toml
+language = "en"        # "en" or "es"
+prefix   = "ctrl+a"    # terminal-mode prefix
+icons    = "nerd"      # or "ascii"
+esc      = "auto"      # "auto", "exit" or "program"
+editor   = "nvim"      # defaults to $VISUAL, $EDITOR, then vim
+notify   = true        # macOS notifications from agents
+
+# Models that write commit messages: the diff goes to stdin,
+# the message comes from stdout.
+[[commit_model]]
+name = "ollama"
+run  = "ollama run qwen2.5-coder"
+
+# Saved commands; put repo-specific ones in <repo>/.deck.toml
+[[command]]
+name = "db"
+run  = "docker compose up db"
+env  = { POSTGRES_PASSWORD = "dev" }
+```
+
+Your projects and tabs are saved to `~/.config/deck/state.toml`. Deck saves your tab definitions, not the processes themselves.
+
+## How it works
+
+```
+┌──────────┐   unix socket   ┌──────────────────────────────┐
+│ deck TUI │ ◀─────────────▶ │ deck daemon                  │
+└──────────┘                 │   ├─ pty: claude  (worktree) │
+     deck hook ────────────▶ │   ├─ pty: shell              │
+  (from agent hooks)         │   └─ pty: cargo watch        │
+                             └──────────────────────────────┘
+```
+
+- **The TUI** is built with [ratatui](https://ratatui.rs). It draws the screen and holds no processes.
+- **The daemon** owns every PTY. It keeps a [vt100](https://crates.io/crates/vt100) screen per tab, so reattaching restores the exact screen and its history.
+- **`deck hook`** is what agents call on their events: Claude Code through a `--settings` file that Deck generates, Codex through `notify`. It tells the daemon the agent's state, and the daemon tells every connected TUI.
+
+Some useful commands:
+
+```bash
+deck kill-server   # stop the daemon and all processes
+deck keys          # show the raw bytes your terminal sends per key
+```
+
+## Development
+
+```bash
+cargo test                    # unit tests (git, worktrees, palette, UI hit map…)
+cargo clippy --all-targets
+
+# regenerate the README screenshots and GIF (needs Pillow + JetBrainsMono Nerd Font)
+DECK_SHOTS=docs/frames cargo test shots -- --ignored
+python3 docs/render.py docs/frames docs
+```

@@ -25,6 +25,8 @@ mod term;
 mod trash;
 #[cfg(test)]
 mod testutil;
+#[cfg(test)]
+mod shots;
 mod ui;
 
 use std::collections::HashSet;
