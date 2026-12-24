@@ -185,6 +185,7 @@ These are the defaults; change them in Settings (`⌘,`).
 | `⌘T` · `⌘W` | New tab · close tab |
 | `⌘1…9` · `⌘⇧[` `⌘⇧]` | Go to a tab · previous / next tab |
 | `⌘⇧E` · `⌘⇧F` · `⌘⇧G` | Explorer · search in files · Source Control |
+| `⌘+` · `⌘-` · `⌘0` · `⌘` + scroll | Bigger, smaller or normal text in the consoles |
 | `⌘B` · `⌘L` | Show or hide the right panel · the projects |
 
 Right-click a project, folder, workspace or file (or use its `⋯`) for the rest: rename, delete, reveal in Finder…

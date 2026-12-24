@@ -108,10 +108,12 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .row.project-name { font-weight: 600; color: var(--text); }
 .row.folder { padding-left: 20px; color: var(--text-2); }
 .row.ws { padding-left: 34px; }
+.one-folder .row.ws { padding-left: 20px; }
 .row.ws .br { color: var(--branch); }
 .row.ws.missing { color: var(--text-3); text-decoration: line-through; }
 .chev { width: 10px; color: var(--text-3); font-size: 10px; }
 .tabline { padding: 0 8px 4px 52px; display: flex; gap: 6px; font: 11px var(--mono); color: var(--text-3); }
+.one-folder .tabline { padding-left: 38px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.working { background: var(--ok); animation: pulse 1.2s ease-in-out infinite; }
 .dot.waiting { background: var(--warn); }

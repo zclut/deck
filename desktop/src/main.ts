@@ -8,7 +8,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { handleKey, matches, registerAction } from "./keymap";
-import { loadSettings, registerSettingsSection, renderSettings } from "./settings";
+import { getSetting, loadSettings, registerSettingsSection, renderSettings, setSetting } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
 import { decorate, emptyDirs, initFileOps, isEditing, loadEmptyDirs, menuItems } from "./fileops";
@@ -101,6 +101,23 @@ const THEME = {
   brightYellow: "#f4c27a", brightBlue: "#8ab4ff", brightMagenta: "#d9a8ff", brightCyan: "#8fe3f0", brightWhite: "#ffffff",
 };
 
+// Text size of every console: ⌘+, ⌘-, ⌘0 or ⌘ + scroll, kept in desktop.json.
+const FONT = { normal: 13, min: 8, max: 32 };
+let fontSize = FONT.normal;
+let fontSave = 0;
+
+function zoomConsoles(size: number, save = true) {
+  size = Math.min(FONT.max, Math.max(FONT.min, Math.round(size)));
+  if (size === fontSize) return;
+  fontSize = size;
+  for (const x of terms.values()) x.term.options.fontSize = size;
+  // The ones not in view fit when they are shown.
+  fitActive();
+  if (!save) return;
+  clearTimeout(fontSave);
+  fontSave = window.setTimeout(() => setSetting("consoleFontSize", size === FONT.normal ? undefined : size).catch(toast), 400);
+}
+
 class Term {
   term: Terminal;
   fit = new FitAddon();
@@ -112,7 +129,7 @@ class Term {
     this.box.style.height = "100%";
     this.term = new Terminal({
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
-      fontSize: 13,
+      fontSize,
       lineHeight: 1.15,
       theme: THEME,
       cursorBlink: true,
@@ -251,6 +268,13 @@ function renderTree() {
     const head = el("div", "row project-name");
     const folded = collapsed.has(p.name);
     head.append(el("span", "chev", folded ? "▸" : "▾"), el("span", "grow", p.name));
+    // A project's only folder has no row: its workspaces hang from the
+    // project, whose menu takes the folder's entries.
+    const only = p.folders.length === 1;
+    if (only) {
+      box.classList.add("one-folder");
+      head.title = p.folders[0].path;
+    }
     const addF = el("button", "row-btn", "+");
     addF.title = t(`Add folder to “${p.name}”`, `Añadir carpeta a «${p.name}»`);
     addF.onclick = (e) => {
@@ -287,7 +311,7 @@ function renderTree() {
           folderMenu(e.clientX, e.clientY, pi, fi, fr);
         };
         fr.title = f.path;
-        box.append(fr);
+        if (!only) box.append(fr);
         for (const w of f.workspaces) {
           const r = el("div", "row ws" + (w.path === activeWs ? " sel" : "") + (w.missing ? " missing" : ""));
           r.title = w.path;
@@ -452,6 +476,12 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
     })],
     [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
     [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
+    ...(p.folders.length === 1
+      ? ([
+          [t("Reveal in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: p.folders[0].path }).catch(toast)],
+          [t("Copy path", "Copiar ruta"), () => copy(p.folders[0].path)],
+        ] as [string, () => void][])
+      : []),
     null,
     [t("Remove project from Deck…", "Quitar proyecto de Deck…"), async () => {
       const alive = p.folders.flatMap((f) => f.workspaces).flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
@@ -724,6 +754,24 @@ function fitActive() {
   }
 }
 new ResizeObserver(() => fitActive()).observe($("term-host"));
+
+// ⌘ + scroll over a console: up is bigger. A step every so many pixels, so
+// a trackpad doesn't jump; in the capture phase, before xterm scrolls.
+let zoomScroll = 0;
+$("term-host").addEventListener("wheel", (e) => {
+  if (!e.metaKey) {
+    zoomScroll = 0;
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  const STEP = 30;
+  zoomScroll += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * STEP;
+  const steps = Math.trunc(zoomScroll / STEP);
+  if (!steps) return;
+  zoomScroll -= steps * STEP;
+  zoomConsoles(fontSize - steps);
+}, { capture: true, passive: false });
 
 async function newTab(label: string) {
   if (!activeWs) return;
@@ -1785,6 +1833,10 @@ registerAction({ id: "tab.prev", label: t("Previous tab", "Tab anterior"), group
 for (let n = 1; n <= 9; n++) {
   registerAction({ id: `tab.go${n}`, label: t(`Go to tab ${n}`, `Ir a la tab ${n}`), group: "Tabs", keys: [`cmd+${n}`], run: () => wsTabs()[n - 1] && showTab(wsTabs()[n - 1].id) });
 }
+const CONSOLE = t("Consoles", "Consolas");
+registerAction({ id: "console.zoomIn", label: t("Bigger text", "Texto más grande"), group: CONSOLE, keys: ["cmd+=", "cmd+shift+="], run: () => zoomConsoles(fontSize + 1) });
+registerAction({ id: "console.zoomOut", label: t("Smaller text", "Texto más pequeño"), group: CONSOLE, keys: ["cmd+-"], run: () => zoomConsoles(fontSize - 1) });
+registerAction({ id: "console.zoomReset", label: t("Normal text size", "Tamaño de texto normal"), group: CONSOLE, keys: ["cmd+0"], run: () => zoomConsoles(FONT.normal) });
 registerAction({ id: "side.toggle", label: t("Show/hide right panel", "Mostrar/ocultar panel derecho"), group: PANELS, keys: ["cmd+b", "cmd+\\"], run: () => toggleSide() });
 registerAction({ id: "left.toggle", label: t("Show/hide projects (left)", "Mostrar/ocultar proyectos (izquierda)"), group: PANELS, keys: ["cmd+l"], run: () => toggleLeft() });
 registerAction({ id: "side.explorer", label: t("Explorer", "Explorador"), group: PANELS, keys: ["cmd+shift+e"], run: () => sideView("explorer") });
@@ -1875,7 +1927,10 @@ window.addEventListener("focus", () => {
 });
 setInterval(loadUsage, 5 * 60 * 1000);
 
-loadSettings().then(drawSide);
+loadSettings().then(() => {
+  drawSide();
+  zoomConsoles(Number(getSetting("consoleFontSize")) || FONT.normal, false);
+});
 initFileOps({
   ws: () => activeWs,
   sel: () => selPath,
