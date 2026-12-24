@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "deck"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "deck-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "deck",
