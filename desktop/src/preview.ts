@@ -47,6 +47,22 @@ function resolve(from: string, ref: string): string {
 
 const src = (abs: string) => convertFileSrc(abs);
 
+/// How the Markdown page in view takes a new text of its file.
+let shown: { abs: string; page: HTMLElement; update: () => void } | null = null;
+
+/// The file may have changed on disk (an agent writing it): show it as it
+/// is now. Unsaved edits are left alone.
+export async function refreshPreview(abs: string) {
+  const s = shown;
+  if (!s || s.abs !== abs || !s.page.isConnected || previewDirty(abs)) return;
+  const st = mdState(abs);
+  const text = await invoke<string>("read_text", { path: abs }).catch(() => null);
+  if (text == null || text === st.base || previewDirty(abs) || shown !== s) return;
+  st.base = text;
+  st.draft = null;
+  s.update();
+}
+
 export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHost) {
   const kind = previewKind(abs);
   const page = el("div", `pv pv-${kind}`);
@@ -175,6 +191,21 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
       }
     }
     show();
+    shown = {
+      abs,
+      page,
+      update: () => {
+        const top = body.scrollTop, ta = body.querySelector("textarea");
+        if (ta) {
+          const [from, to, y] = [ta.selectionStart, ta.selectionEnd, ta.scrollTop];
+          ta.value = st.base ?? "";
+          ta.setSelectionRange(from, to);
+          ta.scrollTop = y;
+        } else show();
+        body.scrollTop = top;
+        sync();
+      },
+    };
   }
 }
 

@@ -16,16 +16,16 @@
 @keyframes scm-progress { from { left: -30%; } to { left: 100%; } }
 .scm-body { flex: 1; overflow-y: auto; min-height: 0; padding-bottom: 20px; }
 
-.scm-input { position: relative; margin: 4px 12px 6px 20px; }
-.scm-input textarea { resize: none; min-height: 28px; height: 28px; max-height: 200px; padding: 5px 28px 5px 7px; border-radius: 3px;
+.scm-input { position: relative; margin: 4px 8px 6px; }
+.scm-input textarea { resize: none; width: 100%; min-height: 63px; height: 63px; padding: 5px 28px 5px 7px; border-radius: 3px;
   font-size: 13px; line-height: 17px; background: #313131; border-color: #3c3c3c; overflow-y: hidden; display: block; }
 .scm-input textarea:focus { border-color: #0078d4; }
-.scm-input textarea::placeholder { color: #989898; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scm-input textarea::placeholder { color: #989898; }
 .scm-gen { position: absolute; right: 3px; top: 3px; }
 .scm-gen.spin .cdi { animation: scm-spin 1s linear infinite; }
 @keyframes scm-spin { to { transform: rotate(360deg); } }
 
-.scm-actions { display: flex; margin: 0 12px 6px 20px; }
+.scm-actions { display: flex; margin: 0 8px 6px; }
 .scm-main { flex: 1; display: flex; justify-content: center; align-items: center; gap: 6px; background: #0078d4; color: #fff;
   border-radius: 2px 0 0 2px; padding: 4px 8px; min-width: 0; }
 .scm-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

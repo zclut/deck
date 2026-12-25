@@ -383,7 +383,9 @@ pub fn list_files(dir: &Path) -> Vec<PathBuf> {
         // in '/', which is left out.
         let ignored = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
             .unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
+        // Deleted ones are still in the index until that is staged.
+        let gone = git(dir, &["ls-files", "-z", "--deleted"]).unwrap_or_default();
+        let mut seen: std::collections::HashSet<&str> = gone.split('\0').collect();
         return out
             .split('\0')
             .chain(ignored.split('\0').filter(|p| !p.ends_with('/') && !p.ends_with(".DS_Store")))
@@ -417,6 +419,39 @@ pub fn list_files(dir: &Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// What `list_files` leaves out of a workspace, for a file tree: the entries
+/// git ignores (folders end in '/') and the other folders it doesn't enter
+/// (repositories inside this one; without git, hidden and build folders).
+pub fn left_out(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let split = |out: String| out.split('\0').filter(|p| !p.is_empty() && !p.ends_with(".DS_Store")).map(String::from).collect::<Vec<_>>();
+    if let Ok(ignored) = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]) {
+        let inner = git(dir, &["ls-files", "-z", "--others", "--exclude-standard"]).unwrap_or_default();
+        let inner = split(inner).into_iter().filter_map(|p| p.strip_suffix('/').map(String::from)).collect();
+        return (split(ignored), inner);
+    }
+    let mut closed = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(dir.join(&rel)) else { continue };
+        for e in read.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = rel.join(&name);
+            if name == ".git" {
+                continue;
+            } else if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build") {
+                closed.push(path.to_string_lossy().into_owned());
+            } else {
+                stack.push(path);
+            }
+        }
+        if closed.len() + stack.len() >= MAX_FILES {
+            break;
+        }
+    }
+    closed.sort();
+    (vec![], closed)
 }
 
 /// `'it''s'` style quoting for `sh`.

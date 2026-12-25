@@ -56,6 +56,8 @@ pub fn projects() -> Vec<Project> {
     let mut projects = vec![
         Project {
             collapsed: false,
+            icon: None,
+            color: None,
             name: "deck".into(),
             selected: 0,
             folders: vec![folder(
@@ -67,6 +69,8 @@ pub fn projects() -> Vec<Project> {
         },
         Project {
             collapsed: false,
+            icon: None,
+            color: None,
             name: "tienda".into(),
             selected: 1,
             folders: vec![
@@ -104,6 +108,8 @@ pub fn projects() -> Vec<Project> {
         },
         Project {
             collapsed: false,
+            icon: None,
+            color: None,
             name: "blog".into(),
             selected: 0,
             folders: vec![folder("blog", "~/github/blog", Lang::TypeScript, vec![main_ws("main", "~/github/blog", vec![])])],

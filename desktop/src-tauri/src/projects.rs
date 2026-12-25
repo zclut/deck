@@ -38,7 +38,7 @@ pub fn project_add(b: State<Backend>, path: PathBuf, name: Option<String>) -> Re
     let (mut projects, _) = b.load()?;
     let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| name_of(&folder.repo_path));
     let ws = folder.workspaces[0].path.display().to_string();
-    projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false });
+    projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false, icon: None, color: None });
     let active = projects.len() - 1;
     b.save(&projects, active)?;
     Ok(ws)
@@ -101,6 +101,29 @@ pub fn project_rename(b: State<Backend>, index: usize, name: String) -> Res<()> 
     let (mut projects, active) = b.load()?;
     projects.get_mut(index).ok_or(tr("project not found", "proyecto no encontrado"))?.name = name.to_string();
     b.save(&projects, active)
+}
+
+/// Project `index`'s icon (a name of the page's set, or an emoji) and color
+/// ("#rrggbb"). None: without it.
+#[tauri::command]
+pub fn project_style(b: State<Backend>, index: usize, icon: Option<String>, color: Option<String>) -> Res<()> {
+    let icon = icon.map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+    // The longest emoji (a family) is 7 characters; a name, a few more.
+    if icon.as_ref().is_some_and(|i| i.chars().count() > 16) {
+        return Err(tr("the icon must be a single emoji", "el icono tiene que ser un solo emoji").into());
+    }
+    if color.as_ref().is_some_and(|c| !is_color(c)) {
+        return Err(tr("invalid color", "color no válido").into());
+    }
+    let (mut projects, active) = b.load()?;
+    let p = projects.get_mut(index).ok_or(tr("project not found", "proyecto no encontrado"))?;
+    p.icon = icon;
+    p.color = color;
+    b.save(&projects, active)
+}
+
+fn is_color(c: &str) -> bool {
+    c.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Forget project `index` and stop its consoles. Nothing on disk changes.

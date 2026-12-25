@@ -30,6 +30,10 @@ struct ProjectS {
     selected: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
     #[serde(default, rename = "folder")]
     folders: Vec<FolderS>,
 }
@@ -172,6 +176,8 @@ pub fn to_string(projects: &[Project], active_project: usize) -> Result<String> 
                 name: p.name.clone(),
                 selected: p.selected,
                 collapsed: p.collapsed,
+                icon: p.icon.clone(),
+                color: p.color.clone(),
                 folders: p
                     .folders
                     .iter()
@@ -222,6 +228,8 @@ pub fn from_str(text: &str) -> Result<(Vec<Project>, usize)> {
             name: p.name,
             selected: p.selected,
             collapsed: p.collapsed,
+            icon: p.icon,
+            color: p.color,
             folders: p
                 .folders
                 .into_iter()
@@ -407,7 +415,7 @@ pub fn sync_folder(folder: &mut Folder, list: &[crate::git::WorktreeInfo]) -> us
 pub fn bootstrap(cwd: &Path) -> Result<Vec<Project>> {
     let root = repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let folder = new_folder(&root)?;
-    Ok(vec![Project { name: folder.name.clone(), folders: vec![folder], selected: 0, collapsed: false }])
+    Ok(vec![Project { name: folder.name.clone(), folders: vec![folder], selected: 0, collapsed: false, icon: None, color: None }])
 }
 
 #[cfg(test)]
@@ -484,6 +492,16 @@ mod tests {
         assert_eq!(ws.kind, WorkspaceKind::Worktree { branch: "feat/shopping-cart".into(), base: "dev".into() });
         assert_eq!(ws.tabs[5].kind, TabKind::Agent(AgentKind::Other("aider".into())));
         assert_eq!(ws.tabs[4].kind, TabKind::Editor { file: "src/a b.rs".into() });
+    }
+
+    #[test]
+    fn roundtrip_keeps_icon_and_color() {
+        let mut p = sample();
+        p[0].icon = Some("🚀".into());
+        p[0].color = Some("#4f8ff7".into());
+        let (back, _) = from_str(&to_string(&p, 0).unwrap()).unwrap();
+        assert_eq!((back[0].icon.as_deref(), back[0].color.as_deref()), (Some("🚀"), Some("#4f8ff7")));
+        assert_eq!((&back[1].icon, &back[1].color), (&None, &None));
     }
 
     #[test]

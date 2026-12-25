@@ -1547,7 +1547,7 @@ impl App {
     }
 
     pub fn add_project(&mut self, name: String, folder: Folder) {
-        self.projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false });
+        self.projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false, icon: None, color: None });
         self.show_project(self.projects.len() - 1);
     }
 

@@ -6,7 +6,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { handleKey, matches, registerAction } from "./keymap";
 import { getSetting, loadSettings, registerSettingsSection, renderSettings, setSetting } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
@@ -18,9 +17,11 @@ import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntrie
 import { initBots, renderBots } from "./bots";
 import { initTasks, renderTasks } from "./tasks";
 import { initNewWorkspace, openNewWorkspace } from "./newws";
+import { urlLinks } from "./links";
+import { ICON_NAMES, PROJECT_COLORS, projectIcon } from "./projecticon";
 import { installDropdowns } from "./dropdown";
 import { syncLang, t, translateStatic } from "./i18n";
-import { forgetPreview, previewDirty, previewKind, renderPreview } from "./preview";
+import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -69,7 +70,7 @@ interface WsInfo {
   tabs: TabInfo[];
 }
 interface FolderInfo { name: string; path: string; workspaces: WsInfo[] }
-interface ProjectInfo { name: string; collapsed: boolean; folders: FolderInfo[] }
+interface ProjectInfo { name: string; icon?: string | null; color?: string | null; collapsed: boolean; folders: FolderInfo[] }
 interface Tree { projects: ProjectInfo[]; active: number; templates: { label: string; kind: string }[] }
 interface Change { section: string; path: string; orig: string | null; mark: string; added: number | null; removed: number | null }
 
@@ -136,9 +137,12 @@ class Term {
       allowProposedApi: true,
       macOptionIsMeta: false,
       scrollback: 5000,
+      // OSC 8 links. xterm's own handler asks with confirm(), which the web
+      // view doesn't have; it only passes http(s) ones.
+      linkHandler: { activate: (_e, uri) => openUrl(uri) },
     });
     this.term.loadAddon(this.fit);
-    this.term.loadAddon(new WebLinksAddon((_e, uri) => invoke("open_file", { path: uri }).catch(() => {})));
+    this.term.registerLinkProvider(urlLinks(this.term, openUrl));
     this.term.onData((data) => send(this.id, data, false));
     this.term.onBinary((data) => send(this.id, data, true));
     this.term.attachCustomKeyEventHandler((e) => {
@@ -165,6 +169,18 @@ class Term {
     }
   }
 
+  /// Scroll to the last line, now and once the page is laid out. xterm
+  /// skips a scroll it thinks is done, so the element is moved too.
+  toEnd() {
+    const go = () => {
+      this.term.scrollToBottom();
+      const v = this.box.querySelector(".xterm-viewport");
+      if (v) v.scrollTop = v.scrollHeight;
+    };
+    go();
+    requestAnimationFrame(go);
+  }
+
   size() {
     return { rows: this.term.rows, cols: this.term.cols };
   }
@@ -182,6 +198,11 @@ function termFor(id: string) {
 
 function send(id: string, data: string, binary: boolean) {
   invoke("input", { id, data, binary }).catch(toast);
+}
+
+/// Open a web link of a console in the browser.
+function openUrl(url: string) {
+  if (/^https?:\/\//i.test(url)) invoke("open_file", { path: url }).catch(toast);
 }
 
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -267,7 +288,11 @@ function renderTree() {
     const box = el("div", "project");
     const head = el("div", "row project-name");
     const folded = collapsed.has(p.name);
-    head.append(el("span", "chev", folded ? "▸" : "▾"), el("span", "grow", p.name));
+    head.append(el("span", "chev", folded ? "▸" : "▾"));
+    if (p.icon || p.color) head.append(projectIcon(p.icon, p.color));
+    const label = el("span", "grow", p.name);
+    if (p.color) label.style.color = p.color;
+    head.append(label);
     // A project's only folder has no row: its workspaces hang from the
     // project, whose menu takes the folder's entries.
     const only = p.folders.length === 1;
@@ -474,6 +499,7 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
       if (collapsed.delete(p.name)) collapsed.add(name);
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     })],
+    [t("Icon and color…", "Icono y color…"), () => styleMenu(x, y, pi)],
     [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
     [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
     ...(p.folders.length === 1
@@ -496,6 +522,66 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
       }
     }, "danger"],
   ]);
+}
+
+/// Pick project `pi`'s icon (drawn, or any emoji) and color.
+function styleMenu(x: number, y: number, pi: number) {
+  const m = $("ctx");
+  let icon = tree.projects[pi]?.icon ?? null;
+  let color = tree.projects[pi]?.color ?? null;
+  const save = async (next: { icon?: string | null; color?: string | null }) => {
+    if (next.icon !== undefined) icon = next.icon;
+    if (next.color !== undefined) color = next.color;
+    draw();
+    try {
+      await invoke("project_style", { index: pi, icon, color });
+    } catch (e) {
+      toast(e);
+    }
+    await reload();
+  };
+  const draw = () => {
+    const colors = el("div", "ps-colors");
+    const none = el("button", "ps-color none" + (color ? "" : " on"));
+    none.title = t("No color", "Sin color");
+    none.onclick = () => save({ color: null });
+    colors.append(none);
+    for (const [hex, en, es] of PROJECT_COLORS) {
+      const b = el("button", "ps-color" + (color === hex ? " on" : ""));
+      b.style.setProperty("--c", hex);
+      b.title = t(en, es);
+      b.onclick = () => save({ color: hex });
+      colors.append(b);
+    }
+    const icons = el("div", "ps-icons");
+    for (const name of ICON_NAMES) {
+      const b = el("button", "ps-icon" + (icon === name ? " on" : ""));
+      b.append(projectIcon(name, color));
+      b.onclick = () => save({ icon: name });
+      icons.append(b);
+    }
+    const emoji = el("input", "ps-emoji") as HTMLInputElement;
+    emoji.placeholder = t("Or an emoji…", "O un emoji…");
+    emoji.title = t("⌃⌘Space opens the emoji picker", "⌃⌘Espacio abre el selector de emojis");
+    emoji.value = icon && !ICON_NAMES.includes(icon) ? icon : "";
+    emoji.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") emoji.blur();
+      if (e.key === "Escape") m.hidden = true;
+    };
+    emoji.onchange = () => save({ icon: emoji.value.trim() || null });
+    const foot = el("div", "ps-foot");
+    const clear = el("button", "", t("Remove icon", "Quitar icono"));
+    clear.onclick = () => save({ icon: null });
+    foot.append(emoji, clear);
+    const box = el("div", "ps");
+    box.append(el("div", "ps-t", "Color"), colors, el("div", "ps-t", t("Icon", "Icono")), icons, foot);
+    m.replaceChildren(box);
+  };
+  draw();
+  m.hidden = false;
+  m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - m.offsetHeight - 4)}px`;
 }
 
 function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLElement) {
@@ -676,6 +762,7 @@ function showTerm() {
   for (const c of [...host.children]) if (!activeTab || (c as HTMLElement).dataset.id !== activeTab) c.remove();
   const bar = $("term-exited");
   bar.classList.remove("show");
+  const wasHidden = host.hidden;
   $("term-host").hidden = !!activePage;
   $("page-host").hidden = !activePage;
   if (activePage) {
@@ -693,6 +780,9 @@ function showTerm() {
   tm.box.dataset.id = activeTab;
   tm.box.style.transform = "";
   tm.box.style.width = "";
+  // Out of the page (another tab, a page over it) the browser forgets how
+  // far it was scrolled: come back at the end of the conversation.
+  const back = wasHidden || tm.box.parentElement !== host;
   tm.mount(host);
   tm.term.options.disableStdin = false;
   lastSize = "";
@@ -709,6 +799,7 @@ function showTerm() {
       })
       .catch(toast);
   } else fitActive();
+  if (back) tm.toEnd();
   if (info.t.status === "exited") {
     bar.replaceChildren(
       el("span", "", t(`Process exited (code ${info.t.code ?? 0}).`, `Proceso terminado (código ${info.t.code ?? 0}).`)),
@@ -1014,10 +1105,14 @@ let filesFor: string | null = null;
 const marks = new Map<string, string>();
 
 interface FNode { name: string; path: string; dir: boolean; kids: FNode[] }
+/// What git ignores (folders end in "/"), other folders not read (`closed`)
+/// and the entries of the unfolded ones among both (`kids`).
+interface LeftOut { ignored: string[]; closed: string[]; kids: Record<string, string[]> }
+let leftOut: LeftOut = { ignored: [], closed: [], kids: {} };
 let root: FNode = { name: "", path: "", dir: true, kids: [] };
 let expanded = new Set<string>();
 let selPath: string | null = null;
-let visible: { node: FNode; depth: number }[] = [];
+let visible: { node: FNode; depth: number; ignored: boolean }[] = [];
 
 const ICONS: Record<string, [string, string]> = {
   rs: ["rs", "#dea584"], ts: ["TS", "#3178c6"], tsx: ["TS", "#3178c6"], js: ["JS", "#e8d44d"], jsx: ["JS", "#e8d44d"],
@@ -1052,11 +1147,19 @@ function buildTree() {
     dirs.set(p, d);
     return d;
   };
-  for (const d of emptyDirs()) dirOf(d);
-  for (const f of fileList) {
+  const seen = new Set<string>();
+  const add = (f: string) => {
+    if (f.endsWith("/")) return void dirOf(f.slice(0, -1));
+    if (seen.has(f)) return;
+    seen.add(f);
     const i = f.lastIndexOf("/");
     dirOf(i < 0 ? "" : f.slice(0, i)).kids.push({ name: f.slice(i + 1), path: f, dir: false, kids: [] });
-  }
+  };
+  for (const d of emptyDirs()) dirOf(d);
+  fileList.forEach(add);
+  leftOut.ignored.forEach(add);
+  for (const d of leftOut.closed) dirOf(d);
+  for (const [dir, names] of Object.entries(leftOut.kids)) for (const n of names) add(`${dir}/${n}`);
   const sort = (n: FNode) => {
     n.kids.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }) : a.dir ? -1 : 1));
     n.kids.forEach(sort);
@@ -1078,17 +1181,48 @@ function saveExpanded() {
   if (activeWs) localStorage.setItem("open:" + activeWs, JSON.stringify([...expanded]));
 }
 
+/// Without the repositories inside this one (they end in "/": `closed`).
+const readFiles = async (ws: string) => (await invoke<string[]>("list_files", { path: ws })).filter((f) => !f.endsWith("/"));
+const readLeftOut = (ws: string, open: string[]) =>
+  invoke<LeftOut>("fs_left_out", { ws, open }).catch((): LeftOut => ({ ignored: [], closed: [], kids: {} }));
+
 async function loadFiles(force = false) {
   const ws = activeWs;
   if (!ws) return;
   if (!force && filesFor === ws && fileList.length) return renderExplorer();
-  const [list] = await Promise.all([invoke<string[]>("list_files", { path: ws }).catch(() => []), loadEmptyDirs(ws)]);
+  const open = JSON.parse(localStorage.getItem("open:" + ws) || "[]") as string[];
+  const [list, left] = await Promise.all([readFiles(ws).catch(() => []), readLeftOut(ws, open), loadEmptyDirs(ws)]);
   if (ws !== activeWs) return;
   fileList = list;
+  leftOut = left;
   filesFor = ws;
-  expanded = new Set(JSON.parse(localStorage.getItem("open:" + ws) || "[]"));
+  expanded = new Set(open);
   buildTree();
   renderExplorer();
+}
+
+/// Files that agents, commands or other apps add, move or delete show up
+/// by themselves: read the list again and draw only if it changed.
+let watching = false;
+async function watchFiles() {
+  const ws = activeWs;
+  const shown = !sideHidden() && !$("explorer-pane").hidden;
+  const busy = isEditing() || document.body.classList.contains("fo-dragging");
+  if (!ws || !shown || busy || watching || filesFor !== ws) return;
+  watching = true;
+  try {
+    const before = JSON.stringify([fileList, leftOut, emptyDirs()]);
+    const [list, left] = await Promise.all([readFiles(ws), readLeftOut(ws, [...expanded]), loadEmptyDirs(ws)]);
+    if (ws !== activeWs || filesFor !== ws || JSON.stringify([list, left, emptyDirs()]) === before) return;
+    fileList = list;
+    leftOut = left;
+    buildTree();
+    renderExplorer();
+  } catch {
+    /* the next look will tell */
+  } finally {
+    watching = false;
+  }
 }
 
 function renderExplorer() {
@@ -1098,17 +1232,19 @@ function renderExplorer() {
   $("explorer-root").textContent = wsName ? (wsName.worktree ? wsName.branch : wsName.name) : "";
   markFiles();
   visible = [];
-  const walk = (n: FNode, depth: number) => {
+  const ignored = new Set(leftOut.ignored);
+  const walk = (n: FNode, depth: number, inIgnored: boolean) => {
     for (const k of n.kids) {
-      visible.push({ node: k, depth });
-      if (k.dir && expanded.has(k.path)) walk(k, depth + 1);
+      const ig = inIgnored || ignored.has(k.dir ? k.path + "/" : k.path);
+      visible.push({ node: k, depth, ignored: ig });
+      if (k.dir && expanded.has(k.path)) walk(k, depth + 1, ig);
     }
   };
-  walk(root, 0);
+  walk(root, 0, false);
   const frag = document.createDocumentFragment();
-  for (const { node, depth } of visible) {
+  for (const { node, depth, ignored } of visible) {
     const mark = node.dir ? (dirMark(node.path) ? "dirty" : "") : (marks.get(node.path) ?? "");
-    const r = el("div", `node ${mark}` + (node.path === selPath ? " sel" : ""));
+    const r = el("div", `node ${mark}` + (ignored ? " ignored" : "") + (node.path === selPath ? " sel" : ""));
     r.style.paddingLeft = `${8 + depth * 12}px`;
     for (let d = 0; d < depth; d++) {
       const g = el("span", "guide");
@@ -1119,7 +1255,7 @@ function renderExplorer() {
     if (!node.dir) r.append(fileIcon(node.name));
     r.append(el("span", "nm", node.name));
     if (!node.dir && mark) r.append(el("span", "gm", mark));
-    r.title = node.path;
+    r.title = ignored ? t(`${node.path} (ignored by git)`, `${node.path} (ignorado por git)`) : node.path;
     r.dataset.path = node.path;
     if (node.dir) r.dataset.dir = "1";
     r.onclick = () => {
@@ -1147,6 +1283,8 @@ function toggleDir(path: string, open?: boolean) {
   now ? expanded.add(path) : expanded.delete(path);
   saveExpanded();
   renderExplorer();
+  // A folder left out of the list is read now that it is open.
+  if (now) watchFiles();
 }
 
 /// Open the folders down to `path` and select it (the active editor's file).
@@ -1503,10 +1641,8 @@ async function openQuick() {
   quickSel = 0;
   renderQuick();
   $("quick-input").focus();
-  if (filesFor !== activeWs) {
-    await loadFiles(true);
-    renderQuick();
-  }
+  await loadFiles(true); // it may have changed since
+  if (!$("quick-wrap").hidden) renderQuick();
 }
 function closeQuick() {
   $("quick-wrap").hidden = true;
@@ -1895,7 +2031,7 @@ listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e)
   const t = termFor(e.payload.id);
   t.term.reset();
   if (e.payload.id !== activeTab) t.term.resize(e.payload.cols, e.payload.rows);
-  t.term.write(b64(e.payload.data));
+  t.term.write(b64(e.payload.data), () => t.toEnd());
 });
 listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
@@ -1919,9 +2055,16 @@ setInterval(() => {
   if (document.hasFocus()) invoke("refresh").catch(() => {});
 }, 4000);
 setInterval(() => {
-  if (document.hasFocus()) refreshGit();
+  if (!document.hidden) refreshGit();
 }, 3000);
+// Also without the focus: Deck may be beside the editor being used.
+setInterval(() => {
+  if (document.hidden) return;
+  watchFiles();
+  if (activePage?.startsWith("pv:")) refreshPreview(activePage.slice(3));
+}, 1500);
 window.addEventListener("focus", () => {
+  watchFiles();
   reload();
   refreshGit();
 });

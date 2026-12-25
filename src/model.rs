@@ -12,6 +12,10 @@ pub struct Project {
     pub selected: usize,
     /// Folded in the sidebar (only its header shows).
     pub collapsed: bool,
+    /// Icon and color ("#rrggbb") in the desktop app's sidebar; the TUI only
+    /// keeps them.
+    pub icon: Option<String>,
+    pub color: Option<String>,
 }
 
 impl Project {

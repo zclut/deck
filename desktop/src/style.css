@@ -259,6 +259,8 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
 .node.D .nm, .node.C .nm { color: var(--err); }
 .node.D .gm, .node.C .gm { color: var(--err); }
 .node.dirty .nm { color: #e2c08d; }
+.node.ignored .nm { color: var(--text-3); }
+.node.ignored .fi, .node.ignored .tw { opacity: .5; }
 .node .guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
 #explorer:hover .node .guide { background: var(--line-2); }
 
@@ -381,3 +383,23 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .lang-opt .hint { color: var(--text-3); font-size: 12px; margin-left: auto; }
 .confirm-check { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .confirm-check input { width: auto; min-height: 0; margin: 0; accent-color: var(--accent); }
+
+/* ── project icon and color ── */
+.pj-ico { width: 16px; height: 16px; flex: none; display: grid; place-items: center; font-size: 13px; line-height: 1; color: var(--text-2); }
+.pj-ico svg { width: 15px; height: 15px; }
+.pj-ico .pj-dot { width: 8px; height: 8px; border-radius: 3px; background: currentColor; }
+.ps { width: 244px; padding: 8px; }
+.ps-t { font-size: 11px; color: var(--text-3); margin: 2px 0 6px; }
+.ps-colors { display: flex; justify-content: space-between; margin-bottom: 12px; }
+button.ps-color { width: 20px; height: 20px; padding: 0; border-radius: 50%; }
+button.ps-color:not(.none) { background: var(--c); }
+button.ps-color:hover { filter: brightness(1.15); }
+button.ps-color.none { border: 1px solid var(--text-3); background: linear-gradient(135deg, transparent 46%, var(--err) 46%, var(--err) 54%, transparent 54%); }
+.ps-color.on { outline: 2px solid var(--text); outline-offset: 2px; }
+.ps-icons { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; margin-bottom: 10px; }
+.ps-icon { height: 28px; padding: 0; display: grid; place-items: center; border-radius: 6px; }
+.ps-icon:hover { background: var(--bg-3); }
+.ps-icon.on { background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--accent); }
+.ps-foot { display: flex; gap: 6px; }
+.ps-foot input { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; }
+.ps-foot button { font-size: 12px; white-space: nowrap; }

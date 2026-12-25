@@ -149,8 +149,9 @@ let total = cart.total(store.tax);
       { provider: "claude", error: null, windows: [{ label: "5h", used: 38, resetsAt: now + 8000 }, { label: "7d", used: 61, resetsAt: now + 260000 }] },
       { provider: "codex", error: null, windows: [{ label: "5h", used: 12, resetsAt: now + 12000 }] },
     ],
-    list_files: () => ["Cargo.toml", "README.md", "migrations/0007_cart.sql", "src/main.rs", "src/cart/mod.rs", "src/routes/cart.rs", "src/routes/mod.rs", "src/auth/session.rs"],
+    list_files: () => [".env", ".gitignore", "Cargo.toml", "README.md", "migrations/0007_cart.sql", "src/main.rs", "src/cart/mod.rs", "src/routes/cart.rs", "src/routes/mod.rs", "src/auth/session.rs"],
     fs_empty_dirs: () => [],
+    fs_left_out: ({ open }) => ({ ignored: [".env", "target/"], closed: [], kids: open.includes("target") ? { target: ["debug/", "CACHEDIR.TAG"] } : {} }),
     commands_list: () => ({ commands: [], warning: null }),
     scm_status: ({ path }) => {
       const branch = tree.projects.flatMap((p) => p.folders.flatMap((f) => f.workspaces)).find((w) => w.path === path)?.branch ?? "main";

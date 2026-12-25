@@ -254,6 +254,8 @@ fn tree(b: State<Backend>) -> Res<Value> {
             json!({
                 "name": p.name,
                 "collapsed": p.collapsed,
+                "icon": p.icon,
+                "color": p.color,
                 "folders": p.folders.iter().map(|f| json!({
                     "name": f.name,
                     "path": f.repo_path,
@@ -660,7 +662,7 @@ async fn commit(path: PathBuf, message: String, all: bool) -> Res<String> {
 #[tauri::command]
 async fn list_files(path: PathBuf) -> Res<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        git::list_files(&path).into_iter().take(5000).map(|p| p.to_string_lossy().into_owned()).collect()
+        git::list_files(&path).into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
     })
     .await
     .map_err(err)
@@ -814,13 +816,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_remove,
+            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
-            fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs,
+            fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
             integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,
             automation::bot_run, automation::schedules_list, automation::schedule_save, automation::schedule_delete,

@@ -153,8 +153,10 @@ export function initScm(h0: ScmHost) {
 
 function autosize() {
   msg.style.height = "auto";
-  msg.style.height = `${Math.min(msg.scrollHeight + 2, 200)}px`;
-  msg.style.overflowY = msg.scrollHeight + 2 > 200 ? "auto" : "hidden";
+  // The whole message shows, up to most of the panel.
+  const max = Math.max(200, Math.round(pane.clientHeight * 0.6));
+  msg.style.height = `${Math.min(msg.scrollHeight + 2, max)}px`;
+  msg.style.overflowY = msg.scrollHeight + 2 > max ? "auto" : "hidden";
 }
 
 function setBusy(on: boolean) {

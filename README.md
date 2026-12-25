@@ -65,8 +65,10 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 
 - 🪟 **A real window.** Projects on the left, tabs you can drag on top, real terminals in the middle.
 - 🔀 **Source Control like VS Code's**: stage, commit, sync, branch picker, a diff editor and the commit history below.
-- 🔎 **Explorer and search.** File tree with git colors, drag and drop, quick open (`⌘P`) and search inside files (`⌘⇧F`).
+- 🔎 **Explorer and search.** File tree that follows the disk, with git colors, hidden and ignored files, drag and drop, quick open (`⌘P`) and search inside files (`⌘⇧F`).
 - 🖼️ **Previews in a tab**: images, GIFs, video, audio, PDF, and Markdown with a Preview / Code switch (`⌘S` saves).
+- 🔗 **Clickable links** in the consoles, opened in your browser.
+- 🎨 **An icon and a color for each project** (right-click it).
 - ⌨️ **Your shortcuts.** Change any of them in Settings (`⌘,`).
 
 <table>

@@ -242,6 +242,41 @@ pub fn empty_dirs(root: &Path) -> Vec<String> {
     found
 }
 
+/// What the tree shows besides `git::list_files`: `ignored` (by git; folders
+/// end in '/'), `closed` (other folders not read) and `kids`, the entries of
+/// each folder of `open` that is one of those or inside one. They are read a
+/// level at a time, when unfolded: node_modules can be huge.
+#[derive(Debug, serde::Serialize)]
+pub struct LeftOut {
+    ignored: Vec<String>,
+    closed: Vec<String>,
+    kids: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+pub fn left_out(root: &Path, open: &[String]) -> LeftOut {
+    let (ignored, closed) = deck::git::left_out(root);
+    let mut kids = std::collections::BTreeMap::new();
+    let tops: Vec<&Path> = ignored.iter().filter_map(|p| p.strip_suffix('/')).chain(closed.iter().map(String::as_str)).map(Path::new).collect();
+    for rel in open {
+        let p = Path::new(rel);
+        let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain || !tops.iter().any(|t| p.starts_with(t)) {
+            continue;
+        }
+        let Ok(read) = std::fs::read_dir(root.join(p)) else { continue };
+        let mut names: Vec<String> = read
+            .filter_map(Result::ok)
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.file_type().is_ok_and(|t| t.is_dir())))
+            .filter(|(n, _)| n != ".git" && n != ".DS_Store")
+            .map(|(n, dir)| if dir { n + "/" } else { n })
+            .take(5000)
+            .collect();
+        names.sort();
+        kids.insert(rel.clone(), names);
+    }
+    LeftOut { ignored, closed, kids }
+}
+
 // ── commands ─────────────────────────────────────────────────────────────
 
 fn bin() -> Res<PathBuf> {
@@ -270,6 +305,11 @@ pub async fn fs_empty_dirs(ws: PathBuf) -> Res<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || empty_dirs(&ws)).await.map_err(err)
 }
 
+#[tauri::command]
+pub async fn fs_left_out(ws: PathBuf, open: Vec<String>) -> Res<LeftOut> {
+    tauri::async_runtime::spawn_blocking(move || left_out(&ws, &open)).await.map_err(err)
+}
+
 /// To the Trash (it can be put back from Finder).
 #[tauri::command]
 pub async fn fs_delete(ws: PathBuf, rels: Vec<String>) -> Res<usize> {
@@ -290,6 +330,26 @@ pub async fn fs_transfer(ws: PathBuf, sources: Vec<PathBuf>, dest: String, movin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_out_reads_ignored_folders_when_open() {
+        let s = Scratch::new("leftout");
+        for f in [".gitignore", ".env", "src/a.rs", "node_modules/x/i.js", "node_modules/.bin/y", ".hid/z"] {
+            s.write(f, "");
+        }
+        let open = ["node_modules", "node_modules/x", "src", "../bin", "node_modules/../../bin"].map(String::from);
+        // Not a repository: hidden and build folders, closed.
+        let l = left_out(&s.ws(), &open);
+        assert_eq!((l.ignored.len(), &l.closed[..]), (0, &[".hid".to_string(), "node_modules".into()][..]));
+        s.write(".gitignore", "node_modules/\n.env\n");
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(s.ws()).output().unwrap();
+        let l = left_out(&s.ws(), &open);
+        assert_eq!(l.ignored, [".env", "node_modules/"]);
+        assert!(l.closed.is_empty());
+        assert_eq!(l.kids.keys().collect::<Vec<_>>(), ["node_modules", "node_modules/x"], "only inside what was left out");
+        assert_eq!(l.kids["node_modules"], [".bin/", "x/"]);
+        assert_eq!(l.kids["node_modules/x"], ["i.js"]);
+    }
 
     /// A scratch folder, removed when dropped.
     struct Scratch(PathBuf);
