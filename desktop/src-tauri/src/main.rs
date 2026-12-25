@@ -8,6 +8,7 @@ mod commands;
 mod models;
 mod projects;
 mod fileops;
+mod editor;
 mod scm_cmds;
 
 use std::collections::HashMap;
@@ -292,6 +293,11 @@ fn restart_tab(b: State<Backend>, id: String, rows: u16, cols: u16) -> Res<()> {
 }
 
 fn start(b: &Backend, id: String, rows: u16, cols: u16) -> Res<()> {
+    start_with(b, id, rows, cols, |_| Ok(()))
+}
+
+/// Start a tab, changed by `edit` only for this time.
+pub(crate) fn start_with(b: &Backend, id: String, rows: u16, cols: u16, edit: impl FnOnce(&mut Tab) -> Res<()>) -> Res<()> {
     let (projects, _) = b.load()?;
     let (ws, tab) = projects
         .iter()
@@ -299,7 +305,9 @@ fn start(b: &Backend, id: String, rows: u16, cols: u16) -> Res<()> {
         .flat_map(|f| &f.workspaces)
         .find_map(|w| w.tabs.iter().find(|t| t.id == id).map(|t| (w, t)))
         .ok_or(tr("tab not found", "pestaña no encontrada"))?;
-    let (spec, _) = hooks::spawn_spec(ws, tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
+    let mut tab = tab.clone();
+    edit(&mut tab)?;
+    let (spec, _) = hooks::spawn_spec(ws, &tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
     b.sessions.lock().unwrap().insert(id.clone(), None);
     b.send(&Request::Spawn { id, spec, rows, cols })
 }
@@ -823,6 +831,7 @@ fn main() {
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
+            editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
             integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,
             automation::bot_run, automation::schedules_list, automation::schedule_save, automation::schedule_delete,

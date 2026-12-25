@@ -26,6 +26,10 @@ set autoindent expandtab shiftwidth=4 softtabstop=4
 set encoding=utf-8
 set ttimeout ttimeoutlen=50
 highlight LineNr ctermfg=8
+" Swap files (unsaved changes) next to this file, not in your projects.
+let s:swap = expand('<sfile>:p:h') . '/swap'
+silent! call mkdir(s:swap, 'p', 0700)
+let &directory = escape(s:swap, ', ') . '//,' . &directory
 "#;
 
 /// Is `editor` plain vim (not neovim, not a GUI)?

@@ -18,6 +18,7 @@ pub mod fake;
 pub mod git;
 pub mod hooks;
 pub mod integrations;
+pub mod swap;
 pub mod vimrc;
 pub mod input;
 // Model variants for later milestones (agents, git status) are not built yet.

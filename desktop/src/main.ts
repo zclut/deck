@@ -253,30 +253,84 @@ function toast(msg: unknown) {
   toastTimer = window.setTimeout(() => (t.hidden = true), 3500);
 }
 
-function confirmBox(text: string, yes = t("Close", "Cerrar"), extra?: HTMLElement): Promise<boolean> {
+async function confirmBox(text: string, yes = t("Close", "Cerrar"), extra?: HTMLElement): Promise<boolean> {
+  return (await askBox(text, { yes, extra })) === "yes";
+}
+
+/// A question with one or two answers. Esc and Cancel: null. With `alt`,
+/// `yes` is the safe answer and `alt` the one that loses something.
+function askBox(text: string, o: { yes: string; alt?: string; extra?: HTMLElement; cancel?: boolean }): Promise<"yes" | "alt" | null> {
   return new Promise((resolve) => {
     $("confirm-text").textContent = text;
     $("confirm").querySelector(".confirm-extra")?.remove();
-    if (extra) {
-      extra.classList.add("confirm-extra");
-      $("confirm-text").after(extra);
+    if (o.extra) {
+      o.extra.classList.add("confirm-extra");
+      $("confirm-text").after(o.extra);
     }
-    $("confirm-yes").textContent = yes;
+    $("confirm-yes").textContent = o.yes;
+    $("confirm-yes").className = o.alt ? "primary" : "danger";
+    $("confirm-alt").textContent = o.alt ?? "";
+    $("confirm-alt").hidden = !o.alt;
+    $("confirm-no").hidden = o.cancel === false;
     $("confirm-wrap").hidden = false;
-    const done = (v: boolean) => {
+    const done = (v: "yes" | "alt" | null) => {
       $("confirm-wrap").hidden = true;
       window.removeEventListener("keydown", key, true);
       resolve(v);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") done(false);
-      if (e.key === "Enter") done(true);
+      if (e.key === "Escape") done(null);
+      if (e.key === "Enter") {
+        e.preventDefault();
+        done("yes");
+      }
       e.stopPropagation();
     };
     window.addEventListener("keydown", key, true);
-    $("confirm-yes").onclick = () => done(true);
-    $("confirm-no").onclick = () => done(false);
+    $("confirm-yes").onclick = () => done("yes");
+    $("confirm-alt").onclick = () => done("alt");
+    $("confirm-no").onclick = () => done(null);
   });
+}
+
+/// Before closing `tabs`: if vim has unsaved changes in any, save them,
+/// discard them or don't close (false).
+async function settleEditors(tabs: { id: string; kind: string }[]): Promise<boolean> {
+  const ids = tabs.filter((x) => x.kind === "editor").map((x) => x.id);
+  if (!ids.length) return true;
+  try {
+    const dirty = await invoke<[string, string][]>("editor_unsaved", { ids });
+    if (!dirty.length) return true;
+    const names = dirty.map(([, n]) => n).join(", ");
+    const a = await askBox(t(`Save the changes in ${names} before closing?`, `¿Guardar los cambios de ${names} antes de cerrar?`), {
+      yes: t("Save", "Guardar"),
+      alt: t("Don't save", "No guardar"),
+    });
+    if (!a) return false;
+    for (const [id] of dirty) await invoke(a === "yes" ? "editor_save" : "editor_discard", { id });
+    return true;
+  } catch (e) {
+    toast(e);
+    return false;
+  }
+}
+
+/// Start (or attach to) a tab. If its last vim died with unsaved changes,
+/// ask first whether to recover them.
+async function startTab(cmd: "open_tab" | "restart_tab", id: string, rows: number, cols: number) {
+  if (findTab(id)?.t.kind === "editor") {
+    const left = await invoke<{ file: string; newer: boolean } | null>("editor_left", { id });
+    if (left) {
+      const a = await askBox(
+        t(`${left.file} was closed with unsaved changes. Recover them?`, `${left.file} se cerró con cambios sin guardar. ¿Recuperarlos?`) +
+          (left.newer ? t(" The file has changed since then.", " El fichero ha cambiado desde entonces.") : ""),
+        { yes: t("Recover", "Recuperar"), alt: t("Discard", "Descartar"), cancel: false },
+      );
+      await invoke("editor_recover", { id, keep: a !== "alt", rows, cols });
+      if (a !== "alt") return;
+    }
+  }
+  await invoke(cmd, { id, rows, cols });
 }
 
 // ── sidebar ─────────────────────────────────────────────────────────────
@@ -480,6 +534,7 @@ async function deleteWs(repo: string, w: WsInfo) {
         `¿Eliminar el workspace ${w.branch}? Se borra su carpeta ${w.path} (no tiene cambios sin commit).`,
       ) + (alive ? t(` ${alive} open console(s) will close.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "");
   if (!(await confirmBox(text, t("Delete", "Eliminar"), extra))) return;
+  if (!(await settleEditors(w.tabs))) return;
   try {
     const msg = await invoke<string>("workspace_delete", { repo, path: w.path, branch: alsoBranch?.checked ? w.branch : null });
     if (activeWs === w.path) activeWs = null;
@@ -513,6 +568,7 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
       const alive = p.folders.flatMap((f) => f.workspaces).flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
       const extra = alive ? t(` ${alive} open console(s) will be closed.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "";
       if (!(await confirmBox(t(`Remove “${p.name}” from Deck? Its folders stay on disk.${extra}`, `¿Quitar «${p.name}» de Deck? Sus carpetas siguen en el disco.${extra}`), t("Remove", "Quitar")))) return;
+      if (!(await settleEditors(p.folders.flatMap((f) => f.workspaces).flatMap((w) => w.tabs)))) return;
       try {
         await invoke("project_remove", { index: pi });
         await reload();
@@ -597,6 +653,7 @@ function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLEleme
       const alive = f.workspaces.flatMap((w) => w.tabs).filter((t) => t.status === "running").length;
       const extra = alive ? t(` ${alive} open console(s) will be closed.`, ` Se cerrarán ${alive} consola(s) abierta(s).`) : "";
       if (!(await confirmBox(t(`Remove “${f.name}” from the project? The folder and its worktrees stay on disk.${extra}`, `¿Quitar «${f.name}» del proyecto? La carpeta y sus worktrees siguen en el disco.${extra}`), t("Remove", "Quitar")))) return;
+      if (!(await settleEditors(f.workspaces.flatMap((w) => w.tabs)))) return;
       try {
         await invoke("folder_remove", { project: pi, folder: fi });
         await reload();
@@ -792,7 +849,7 @@ function showTerm() {
       tm.fit.fit();
     } catch {}
     const { rows, cols } = tm.size();
-    invoke("open_tab", { id: activeTab, rows, cols })
+    startTab("open_tab", activeTab, rows, cols)
       .then(() => {
         lastSize = "";
         fitActive();
@@ -822,7 +879,7 @@ function restart(id: string) {
   const t = termFor(id);
   t.term.reset();
   const { rows, cols } = t.size();
-  invoke("restart_tab", { id, rows, cols })
+  startTab("restart_tab", id, rows, cols)
     .then(() => reload())
     .catch(toast);
 }
@@ -999,7 +1056,7 @@ $("cmd-btn").onclick = (e) => {
 
 async function closeTab(id: string) {
   const info = findTab(id);
-  if (!info) return;
+  if (!info || !(await settleEditors([info.t]))) return;
   try {
     await invoke("close_tab", { id });
     const t = terms.get(id);
