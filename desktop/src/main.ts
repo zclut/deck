@@ -336,6 +336,7 @@ async function startTab(cmd: "open_tab" | "restart_tab", id: string, rows: numbe
 // ── sidebar ─────────────────────────────────────────────────────────────
 
 function renderTree() {
+  if (renaming) return;
   const root = $("tree");
   root.replaceChildren();
   tree.projects.forEach((p, pi) => {
@@ -461,6 +462,9 @@ function popMenu(x: number, y: number, entries: ([string, () => void, string?] |
 }
 
 /// Edit a row's name in place: ⏎ saves, Esc or leaving cancels.
+/// A name is being typed in the sidebar: it must not be redrawn.
+let renaming = false;
+
 function renameInline(row: HTMLElement, current: string, save: (name: string) => Promise<void>) {
   const label = row.querySelector<HTMLElement>(".grow");
   if (!label) return;
@@ -470,10 +474,12 @@ function renameInline(row: HTMLElement, current: string, save: (name: string) =>
   label.replaceWith(input);
   input.focus();
   input.select();
+  renaming = true;
   let done = false;
   const finish = async (ok: boolean) => {
     if (done) return;
     done = true;
+    renaming = false;
     const name = input.value.trim();
     if (ok && name && name !== current) {
       try {
@@ -490,7 +496,8 @@ function renameInline(row: HTMLElement, current: string, save: (name: string) =>
     if (e.key === "Enter") finish(true);
     else if (e.key === "Escape") finish(false);
   };
-  input.onblur = () => finish(true);
+  // Still the active element: only the window lost the focus. Keep typing later.
+  input.onblur = () => document.activeElement !== input && finish(true);
 }
 
 function wsMenu(x: number, y: number, repo: string, w: WsInfo) {
@@ -2062,10 +2069,25 @@ function updateStatus() {
   );
 }
 
-let reloading = false;
-async function reload() {
-  if (reloading) return;
-  reloading = true;
+let reloading: Promise<void> | null = null;
+let reloadAgain = false;
+/// Read everything again. Asked while already reading: once more after it,
+/// as that one may have read before the change.
+function reload(): Promise<void> {
+  if (reloading) {
+    reloadAgain = true;
+    return reloading;
+  }
+  reloading = (async () => {
+    do {
+      reloadAgain = false;
+      await readTree();
+    } while (reloadAgain);
+  })().finally(() => (reloading = null));
+  return reloading;
+}
+
+async function readTree() {
   try {
     tree = await invoke<Tree>("tree");
     const ws = allWs();
@@ -2076,8 +2098,6 @@ async function reload() {
     renderAll();
   } catch (e) {
     toast(e);
-  } finally {
-    reloading = false;
   }
 }
 

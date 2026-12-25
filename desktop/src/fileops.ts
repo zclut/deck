@@ -205,7 +205,8 @@ function editName(row: HTMLElement, initial: string, commit: (name: string) => P
       finish(false);
     }
   };
-  input.onblur = () => finish(true);
+  // Still the active element: only the window lost the focus. Keep typing later.
+  input.onblur = () => document.activeElement !== input && finish(true);
   input.onmousedown = (e) => e.stopPropagation();
   input.onclick = (e) => e.stopPropagation();
   input.focus();
