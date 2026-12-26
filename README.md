@@ -68,6 +68,10 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🔎 **Explorer and search.** File tree that follows the disk, with git colors, hidden and ignored files, drag and drop, quick open (`⌘P`) and search inside files (`⌘⇧F`).
 - 🖼️ **Previews in a tab**: images, GIFs, video, audio, PDF, and Markdown with a Preview / Code switch (`⌘S` saves).
 - 💬 **Claude and Codex as a chat**, if you prefer it to their terminal: the same session, switched from the tab (⌘⇧J) or in Settings, with a menu for the model and effort, how full the context window is, and buttons to answer what it asks.
+- 📥 **Agents page** (`⌘⇧A`): every open agent by group of projects, the ones that need you first. Answer what they ask or send the next message from there. `claude` or `codex` typed in a console counts too.
+- 🔔 **macOS notifications** when an agent finishes or needs you, with their own settings.
+- 🗃️ **Groups of projects** (Work, Personal…) that you name, fold and drag.
+- 🔌 **Ports by branch**: which workspace has a server listening.
 - 🔗 **Clickable links** in the consoles, opened in your browser.
 - 🎨 **An icon and a color for each project** (right-click it).
 - ⌨️ **Your shortcuts.** Change any of them in Settings (`⌘,`).
@@ -93,7 +97,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🦾 **Bots.** An agent plus a prompt (and model) that you run with one key or click.
 - ⏰ **Automations.** Run a bot or a shell command every N minutes or hours, daily, on weekdays or by cron. They run while Deck is open, and only one open Deck runs the schedule.
 - 📊 **Plan usage** of Claude and Codex: how much of the 5-hour and weekly limits is used and when each resets. Read with the agents' own logins.
-- 💾 **Saved commands**, the first one a click away in the tab bar, globally or per repo with `.deck.toml`.
+- 💾 **Saved commands**, the first one a click away in the tab bar, for everything, a project or a folder, or per repo with `.deck.toml`.
 - 🌍 **English or Spanish**, following your system unless you choose.
 
 ## Install
