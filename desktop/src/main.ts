@@ -649,6 +649,8 @@ function foldAll(group: string) {
 }
 const FOLD_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6 3.5-3.5L11.5 6M4.5 10l3.5 3.5 3.5-3.5"/></svg>`;
 
+const listTitle = () => getSetting<string>("projectsTitle") || t("Projects", "Proyectos");
+
 /// The heading of the projects without a group, with the name it was given.
 function drawListTitle() {
   const head = $("tree-head"), shut = collapsed.has(groupKey(""));
@@ -662,7 +664,7 @@ function drawListTitle() {
     head.querySelector(".more")!.before(...about);
   }
   const label = $("tree-head").querySelector<HTMLElement>(".grow, .row-edit")!;
-  const name = getSetting<string>("projectsTitle") || t("Projects", "Proyectos");
+  const name = listTitle();
   if (label.textContent === name && label.classList.contains("grow")) return;
   const now = el("span", "grow", name);
   now.title = name;
@@ -2363,7 +2365,7 @@ function markSeen(ids: string[]) {
 function inboxAgents(): InboxAgent[] {
   return allWs().flatMap(({ p, w }) => w.tabs.filter((x) => x.chat && x.status === "running").map((x): InboxAgent => {
     const s = agentOf(x) ?? "idle";
-    return { id: x.id, title: tabTitle(x), place: `${p.name} · ${w.branch || w.name}`, kind: x.kind, dir: w.path, state: s === "done" && seen.has(x.id) ? "idle" : s };
+    return { id: x.id, title: tabTitle(x), project: p.name, color: p.color, branch: w.branch || w.name, group: p.group ?? "", kind: x.kind, dir: w.path, state: s === "done" && seen.has(x.id) ? "idle" : s };
   }));
 }
 
@@ -2389,6 +2391,7 @@ window.addEventListener("focus", () => agentsChanged());
 
 initInbox({
   agents: inboxAgents,
+  groups: () => [...grouped().keys()].map((key) => ({ key, name: key || listTitle() })),
   icon,
   open: goToTab,
   attach: (id) => {
