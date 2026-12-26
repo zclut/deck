@@ -276,7 +276,7 @@ function startNew(folder: string, dir: boolean) {
 
 // ── context menu ────────────────────────────────────────────────────────
 
-type Item = (label: string, key: string, fn: () => void) => void;
+type Item = (label: string, key: string, fn: () => void, cls?: string) => void;
 
 /// The operations added to a row's context menu.
 export function menuItems(item: Item, node: FileNode) {
@@ -293,7 +293,8 @@ export function menuItems(item: Item, node: FileNode) {
   item(t("Duplicate", "Duplicar"), "", () => transfer([abs(node.path)], parentOf(node.path), false));
   sep();
   item(t("Rename…", "Renombrar…"), "F2", () => startRename(node.path));
-  item(t("Delete", "Eliminar"), "⌘⌫", () => remove(node.path, node.dir));
+  sep();
+  item(t("Delete", "Eliminar"), "⌘⌫", () => remove(node.path, node.dir), "danger");
 }
 
 /// Context menu on the tree's empty space: acts in the root.
@@ -311,7 +312,10 @@ function rootMenu(x: number, y: number) {
   };
   item(t("New File…", "Nuevo archivo…"), "", () => startNew("", false));
   item(t("New Folder…", "Nueva carpeta…"), "", () => startNew("", true));
-  if (clip) item(t("Paste", "Pegar"), "⌘V", () => paste(""));
+  if (clip) {
+    m.append(el("div", "fo-sep"));
+    item(t("Paste", "Pegar"), "⌘V", () => paste(""));
+  }
   m.hidden = false;
   m.style.left = `${Math.min(x, window.innerWidth - m.offsetWidth - 4)}px`;
   m.style.top = `${Math.min(y, window.innerHeight - m.offsetHeight - 4)}px`;
@@ -326,7 +330,7 @@ type Target = { kind: "folder"; rel: string } | { kind: "term" } | null;
 function targetAt(x: number, y: number): Target {
   const e = document.elementFromPoint(x, y) as HTMLElement | null;
   if (!e || !host.ws()) return null;
-  if (e.closest("#term-host")) return { kind: "term" };
+  if (e.closest("#term-host, #chat-host")) return { kind: "term" };
   if (!e.closest("#explorer")) return null;
   const row = e.closest<HTMLElement>(".node");
   if (!row || row.dataset.path == null) return { kind: "folder", rel: "" };

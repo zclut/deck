@@ -9,6 +9,7 @@ mod models;
 mod projects;
 mod fileops;
 mod editor;
+mod chat;
 mod scm_cmds;
 
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ struct Backend {
     /// Sessions the daemon has: id → exit code (None: running).
     sessions: Mutex<HashMap<String, Option<i32>>>,
     agents: Mutex<HashMap<String, AgentState>>,
+    talks: Mutex<HashMap<String, chat::Talk>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -204,6 +206,7 @@ fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<S
         "status": status,
         "code": code,
         "agent": agents.get(&t.id).map(|s| agent_str(*s)),
+        "chat": chat::has_chat(t),
         "file": match &t.kind { TabKind::Editor { file } => Some(file), _ => None },
     })
 }
@@ -309,6 +312,8 @@ pub(crate) fn start_with(b: &Backend, id: String, rows: u16, cols: u16, edit: im
     edit(&mut tab)?;
     let (spec, _) = hooks::spawn_spec(ws, &tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
     b.sessions.lock().unwrap().insert(id.clone(), None);
+    let talk = chat::Talk { session: None, started: Some(std::time::SystemTime::now()) };
+    b.talks.lock().unwrap().insert(id.clone(), talk);
     b.send(&Request::Spawn { id, spec, rows, cols })
 }
 
@@ -749,13 +754,19 @@ fn forward(app: &AppHandle, b: &Backend, ev: Event) {
             app.emit("exited", json!({ "id": id, "code": code }))
         }
         Event::Error { msg } => app.emit("daemon-error", msg),
-        Event::Agent { id, state, .. } => {
+        Event::Agent { id, state, session } => {
+            if session.is_some() {
+                b.talks.lock().unwrap().entry(id.clone()).or_default().session = session;
+            }
             b.agents.lock().unwrap().insert(id.clone(), state);
             app.emit("agent", json!({ "id": id, "state": agent_str(state) }))
         }
         Event::Agents(list) => {
             let mut agents = b.agents.lock().unwrap();
-            for (id, state, _) in list {
+            for (id, state, session) in list {
+                if session.is_some() {
+                    b.talks.lock().unwrap().entry(id.clone()).or_default().session = session;
+                }
                 agents.insert(id, state);
             }
             app.emit("sessions", ())
@@ -809,6 +820,7 @@ fn main() {
         claude_settings,
         sessions: Mutex::new(HashMap::new()),
         agents: Mutex::new(HashMap::new()),
+        talks: Mutex::new(HashMap::new()),
     };
     tauri::Builder::default()
         .manage(backend)
@@ -831,7 +843,7 @@ fn main() {
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
-            editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover,
+            editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_send,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
             integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,
             automation::bot_run, automation::schedules_list, automation::schedule_save, automation::schedule_delete,

@@ -41,7 +41,7 @@ pub fn spawn_spec(ws: &Workspace, tab: &Tab, socket: &Path, claude_settings: Opt
 pub const CLAUDE_SETTINGS: &str = "claude-hooks.json";
 
 /// claude hook events deck listens to.
-const CLAUDE_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"];
+const CLAUDE_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop"];
 
 /// The `--settings` file: one `deck hook claude` per event.
 pub fn claude_settings(deck: &Path) -> String {
@@ -68,6 +68,10 @@ pub fn parse_claude(input: &str) -> Option<(AgentState, Option<String>)> {
     let session = v.get("session_id").and_then(Value::as_str).map(str::to_string);
     let state = match v.get("hook_event_name").and_then(Value::as_str)? {
         "SessionStart" => AgentState::Idle,
+        // At once: the notification of a permission comes seconds later.
+        "PermissionRequest" => AgentState::Waiting,
+        // These two ask the user something.
+        "PreToolUse" if matches!(v.get("tool_name").and_then(Value::as_str), Some("AskUserQuestion" | "ExitPlanMode")) => AgentState::Waiting,
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => AgentState::Working,
         "Stop" => AgentState::Done,
         "Notification" => {
@@ -172,6 +176,8 @@ mod tests {
         assert_eq!(parse_claude(&ev("SessionStart", "")), Some((AgentState::Idle, Some("abc".into()))));
         assert_eq!(parse_claude(&ev("UserPromptSubmit", r#","prompt":"hola""#)).unwrap().0, AgentState::Working);
         assert_eq!(parse_claude(&ev("PreToolUse", "")).unwrap().0, AgentState::Working);
+        assert_eq!(parse_claude(&ev("PreToolUse", r#","tool_name":"AskUserQuestion""#)).unwrap().0, AgentState::Waiting);
+        assert_eq!(parse_claude(&ev("PermissionRequest", r#","tool_name":"Bash""#)).unwrap().0, AgentState::Waiting);
         assert_eq!(parse_claude(&ev("Stop", "")).unwrap().0, AgentState::Done);
         let perm = ev("Notification", r#","message":"Claude needs your permission to use Bash""#);
         assert_eq!(parse_claude(&perm).unwrap().0, AgentState::Waiting);

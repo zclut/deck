@@ -200,6 +200,7 @@ mod tests {
             claude_settings: None,
             sessions: Default::default(),
             agents: Default::default(),
+            talks: Default::default(),
         };
         b.save(&projects, 0).unwrap();
 

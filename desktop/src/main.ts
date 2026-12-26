@@ -22,6 +22,8 @@ import { ICON_NAMES, PROJECT_COLORS, projectIcon } from "./projecticon";
 import { installDropdowns } from "./dropdown";
 import { syncLang, t, translateStatic } from "./i18n";
 import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
+import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
+import "./chat.css";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -59,6 +61,8 @@ interface TabInfo {
   file?: string;
   code: number | null;
   agent: AgentState | null;
+  /// It is an agent whose conversation can be shown as a chat.
+  chat?: boolean;
 }
 interface WsInfo {
   name: string;
@@ -600,13 +604,15 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     })],
     [t("Icon and color…", "Icono y color…"), () => styleMenu(x, y, pi)],
+    null,
     [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
     [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
     ...(p.folders.length === 1
       ? ([
+          null,
           [t("Reveal in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: p.folders[0].path }).catch(toast)],
           [t("Copy path", "Copiar ruta"), () => copy(p.folders[0].path)],
-        ] as [string, () => void][])
+        ] as ([string, () => void] | null)[])
       : []),
     null,
     [t("Remove project from Deck…", "Quitar proyecto de Deck…"), async () => {
@@ -690,7 +696,9 @@ function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLEleme
   if (!f) return;
   popMenu(x, y, [
     [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(f.path)],
+    null,
     [t("Rename", "Renombrar"), () => renameInline(row, f.name, (name) => invoke("folder_rename", { project: pi, folder: fi, name }))],
+    null,
     [t("Reveal in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: f.path }).catch(toast)],
     [t("Copy path", "Copiar ruta"), () => copy(f.path)],
     null,
@@ -865,6 +873,9 @@ function showTerm() {
   const bar = $("term-exited");
   bar.classList.remove("show");
   const wasHidden = host.hidden;
+  const chat = !activePage && !diffActive() && activeTab && findTab(activeTab)?.t.chat ? activeTab : null;
+  $("view-seg").hidden = !chat;
+  if (chat) for (const v of ["chat", "term"]) $(`view-${v}`).classList.toggle("on", (viewOf(chat) === "chat") === (v === "chat"));
   $("term-host").hidden = !!activePage;
   $("page-host").hidden = !activePage;
   if (activePage) {
@@ -873,11 +884,10 @@ function showTerm() {
       ph.dataset.page = activePage;
       PAGES[activePage].render(ph);
     }
-    return;
+    return showChat(null);
   }
-  if (!activeTab) return;
-  const info = findTab(activeTab);
-  if (!info) return;
+  const info = activeTab ? findTab(activeTab) : undefined;
+  if (!activeTab || !info) return showChat(null);
   const tm = termFor(activeTab);
   tm.box.dataset.id = activeTab;
   tm.box.style.transform = "";
@@ -909,7 +919,11 @@ function showTerm() {
     );
     bar.classList.add("show");
   }
-  if (!diffActive() && !typingElsewhere()) tm.term.focus();
+  // An agent that ended has its message and "Restart" in the console.
+  showChat(chat && viewOf(chat) === "chat" && info.t.status !== "exited" ? chat : null);
+  if (diffActive() || typingElsewhere()) return;
+  const c = chatShown();
+  c ? c.focus() : tm.term.focus();
 }
 
 /// True while a field outside the terminals has the keyboard (⌘P, ⌘K,
@@ -1108,6 +1122,7 @@ async function closeTab(id: string) {
     t?.term.dispose();
     t?.box.remove();
     terms.delete(id);
+    forgetChat(id);
     if (activeTab === id) activeTab = null;
     await reload();
   } catch (e) {
@@ -1427,8 +1442,8 @@ function fileMenu(x: number, y: number, node: FNode) {
   const m = $("ctx");
   m.replaceChildren();
   const full = `${activeWs}/${node.path}`;
-  const item = (label: string, key: string, fn: () => void) => {
-    const it = el("div", "item");
+  const item = (label: string, key: string, fn: () => void, cls = "") => {
+    const it = el("div", `item ${cls}`);
     it.append(el("span", "", label), el("span", "k", key));
     it.onclick = () => {
       m.hidden = true;
@@ -1439,8 +1454,10 @@ function fileMenu(x: number, y: number, node: FNode) {
   if (!node.dir) item(t("Open", "Abrir"), "⏎", () => openPath(node.path));
   item(t("Open with its app", "Abrir con su app"), "", () => invoke("open_file", { path: full }).catch(toast));
   item(t("Reveal in Finder", "Mostrar en Finder"), "⌘⏎", () => invoke("reveal", { path: full }).catch(toast));
+  m.append(el("div", "fo-sep"));
   item(t("Copy path", "Copiar ruta"), "", () => copy(full));
   item(t("Copy relative path", "Copiar ruta relativa"), "", () => copy(node.path));
+  m.append(el("div", "fo-sep"));
   if (node.dir) item(t("Search in folder", "Buscar en la carpeta"), "", () => searchIn(node.path));
   menuItems(item, node);
   m.hidden = false;
@@ -1784,6 +1801,56 @@ registerSideView({
 registerSideView({ id: "changes", title: t("Source Control", "Control de código fuente"), icon: ICON.git, pane: "changes-pane", action: "side.changes", badge: "changes-count" });
 
 // Agents set up by hand: a section of the settings page.
+initChat({
+  term: (id) => terms.get(id),
+  state: (id) => {
+    const x = findTab(id);
+    return x ? agentOf(x.t) : null;
+  },
+  dir: (id) => findTab(id)?.w.path ?? "",
+  links: {
+    open: (abs) => (activeWs && abs.startsWith(activeWs + "/") ? openPath(abs.slice(activeWs.length + 1)) : invoke("open_file", { path: abs }).catch(toast)),
+    external: openUrl,
+    toast,
+  },
+  toast,
+  changed: () => showTerm(),
+});
+$("view-chat").onclick = () => activeTab && setView(activeTab, "chat");
+$("view-term").onclick = () => activeTab && setView(activeTab, "terminal");
+
+registerSettingsSection({
+  id: "agent-view",
+  title: t("Agent view", "Vista de los agentes"),
+  render: (host) => {
+    host.replaceChildren(el("p", "muted", t(
+      "How Claude and Codex tabs open. Each tab can be switched at any time (⌘⇧J): it is the same session. Other agents only have the terminal.",
+      "Cómo se abren las tabs de Claude y Codex. Cada tab se puede cambiar cuando quieras (⌘⇧J): es la misma sesión. Los demás agentes solo tienen terminal.",
+    )));
+    const box = el("div", "lang-opts");
+    const draw = () => {
+      const cur: AgentView = getSetting("agentView") === "chat" ? "chat" : "terminal";
+      box.replaceChildren();
+      const opts: [AgentView, string, string][] = [
+        ["terminal", "Terminal", t("The agent's own interface", "La interfaz propia del agente")],
+        ["chat", "Chat", t("Messages, with the console a click away", "Mensajes, con la consola a un clic")],
+      ];
+      for (const [id, name, hint] of opts) {
+        const b = el("button", "lang-opt" + (id === cur ? " on" : ""));
+        b.append(el("span", "dot"), el("span", "nm", name), el("span", "hint", hint));
+        b.onclick = () => {
+          resetViews();
+          setSetting("agentView", id === "terminal" ? undefined : id).catch(toast);
+          draw();
+        };
+        box.append(b);
+      }
+    };
+    draw();
+    host.append(box);
+  },
+});
+
 registerSettingsSection({
   id: "agents",
   title: t("Agents", "Agentes"),
@@ -2066,6 +2133,10 @@ registerAction({
   keys: ["cmd+w"],
   run: () => closeActiveDiff() || (activePage ? closePage(activePage) : activeTab && closeTab(activeTab)),
 });
+registerAction({
+  id: "tab.agentView", label: t("Agent as chat / terminal", "Agente como chat / terminal"), group: "Tabs", keys: ["cmd+shift+j"],
+  run: () => activeTab && findTab(activeTab)?.t.chat && setView(activeTab, viewOf(activeTab) === "chat" ? "terminal" : "chat"),
+});
 registerAction({ id: "tab.next", label: t("Next tab", "Tab siguiente"), group: "Tabs", keys: ["cmd+shift+]"], run: () => cycleTab(1) });
 registerAction({ id: "tab.prev", label: t("Previous tab", "Tab anterior"), group: "Tabs", keys: ["cmd+shift+["], run: () => cycleTab(-1) });
 for (let n = 1; n <= 9; n++) {
@@ -2160,6 +2231,7 @@ listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
 listen<{ id: string; state: AgentState }>("agent", (e) => {
   agents.set(e.payload.id, e.payload.state);
+  chatState(e.payload.id, e.payload.state);
   renderTree();
   renderTabs();
   updateStatus();
@@ -2210,6 +2282,11 @@ initFileOps({
   pasteToTerminal: (text) => {
     const t = activeTab ? terms.get(activeTab) : undefined;
     if (!t) return false;
+    const c = chatShown();
+    if (c && !c.peek) {
+      c.insert(text);
+      return true;
+    }
     t.term.paste(text);
     t.term.focus();
     return true;

@@ -232,7 +232,7 @@ export function forgetPreview(abs: string) {
   mdStates.delete(abs);
 }
 
-function markdown(text: string, file: string, h: PreviewHost): HTMLElement {
+export function markdown(text: string, file: string, h: PreviewHost): HTMLElement {
   const art = el("article", "md");
   const html = marked.parse(text, { gfm: true, async: false }) as string;
   const doc = new DOMParser().parseFromString(html, "text/html");

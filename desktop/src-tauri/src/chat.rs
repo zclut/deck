@@ -1,0 +1,599 @@
+//! An agent's conversation as messages, for the chat view. It is the same
+//! session as the console: claude and codex write each one to a JSONL file,
+//! read here a page at a time; what the user writes goes to the console.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use deck::i18n::tr;
+use deck::model::{AgentKind, Launch, Tab, TabKind};
+use deck::protocol::Request;
+use deck::state;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use tauri::State;
+
+use crate::{Backend, Res, err};
+
+/// A page: read back until it has this many messages…
+const PAGE_ITEMS: usize = 60;
+/// …or this many bytes (these files hold much more than the messages).
+const PAGE_BYTES: u64 = 24 * 1024 * 1024;
+const STEP: u64 = 1024 * 1024;
+/// Longest text sent of a tool's input or output.
+const MAX_TOOL: usize = 6000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Agent {
+    Claude,
+    Codex,
+}
+
+/// What a tab's console has told so far.
+#[derive(Clone, Default)]
+pub struct Talk {
+    /// The conversation's id, from the agent's hooks.
+    pub session: Option<String>,
+    /// When Deck started it (None: before Deck was opened).
+    pub started: Option<SystemTime>,
+}
+
+fn agent_of(t: &Tab) -> Option<Agent> {
+    match &t.kind {
+        TabKind::Agent(AgentKind::Claude) => return Some(Agent::Claude),
+        TabKind::Agent(AgentKind::Codex) => return Some(Agent::Codex),
+        _ => {}
+    }
+    let Launch::Program { command, .. } = &t.launch else { return None };
+    match Path::new(command).file_name()?.to_str()? {
+        "claude" => Some(Agent::Claude),
+        "codex" => Some(Agent::Codex),
+        _ => None,
+    }
+}
+
+/// Can this tab be seen as a chat?
+pub fn has_chat(t: &Tab) -> bool {
+    agent_of(t).is_some()
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Item {
+    /// "user", "text", "thinking", "tool", "result" or "note".
+    k: &'static str,
+    /// A tool's call, shared with its result.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    id: String,
+    text: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    input: Value,
+    error: bool,
+}
+
+impl Item {
+    fn new(k: &'static str, text: impl Into<String>) -> Self {
+        Item { k, id: String::new(), text: text.into(), input: Value::Null, error: false }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Cursor {
+    file: PathBuf,
+    /// Bytes [start, end) already read.
+    start: u64,
+    end: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Page {
+    cursor: Option<Cursor>,
+    items: Vec<Item>,
+    /// The items replace what was shown (another conversation).
+    fresh: bool,
+    /// The last turn started or ended here, when the file says so (codex).
+    busy: Option<bool>,
+}
+
+// ── finding the file ─────────────────────────────────────────────────────
+
+static FOUND: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+
+fn cached(session: &str, find: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = FOUND.lock().unwrap().get_or_insert_default().get(session).filter(|p| p.exists()) {
+        return Some(p.clone());
+    }
+    let p = find()?;
+    FOUND.lock().unwrap().get_or_insert_default().insert(session.to_string(), p.clone());
+    Some(p)
+}
+
+/// Ids come from the agents: only plain ones may be part of a path.
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn claude_file(root: &Path, session: &str) -> Option<PathBuf> {
+    let name = format!("{session}.jsonl");
+    std::fs::read_dir(root.join("projects")).ok()?.filter_map(Result::ok).map(|d| d.path().join(&name)).find(|p| p.is_file())
+}
+
+/// Codex's files, newest day first: sessions/2026/12/26/rollout-….jsonl.
+fn codex_files(root: &Path, days: usize) -> Vec<PathBuf> {
+    let sorted = |d: &Path| {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
+        v.sort();
+        v.reverse();
+        v
+    };
+    let days = sorted(&root.join("sessions")).into_iter().flat_map(|y| sorted(&y)).flat_map(|m| sorted(&m)).take(days);
+    days.flat_map(|d| sorted(&d)).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect()
+}
+
+/// The conversation codex began in `cwd` after `since` (it only tells its
+/// id when a turn ends).
+fn codex_since(root: &Path, cwd: &Path, since: SystemTime) -> Option<PathBuf> {
+    let since = since - Duration::from_secs(2);
+    codex_files(root, 2).into_iter().find(|p| {
+        let born = std::fs::metadata(p).and_then(|m| m.created().or_else(|_| m.modified()));
+        if born.is_ok_and(|b| b < since) {
+            return false;
+        }
+        let mut first = String::new();
+        let Ok(f) = std::fs::File::open(p) else { return false };
+        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(f), &mut first);
+        let meta: Value = serde_json::from_str(&first).unwrap_or_default();
+        let there = meta["payload"]["cwd"].as_str().map(PathBuf::from);
+        there.is_some_and(|c| c == cwd || c.canonicalize().ok() == cwd.canonicalize().ok())
+    })
+}
+
+fn root(var: &str, dir: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(dir))
+}
+
+fn locate(b: &Backend, id: &str) -> Res<Option<(Agent, PathBuf)>> {
+    let (projects, _) = b.load()?;
+    let Some((w, t)) = projects
+        .iter()
+        .flat_map(|p| &p.folders)
+        .flat_map(|f| &f.workspaces)
+        .find_map(|w| w.tabs.iter().find(|t| t.id == id).map(|t| (w, t)))
+    else {
+        return Ok(None);
+    };
+    let Some(agent) = agent_of(t) else { return Ok(None) };
+    let talk = b.talks.lock().unwrap().get(id).cloned().unwrap_or_default();
+    let session = talk.session.or_else(|| t.session.clone()).filter(|s| plain(s));
+    let file = match (agent, session) {
+        (Agent::Claude, Some(s)) => cached(&s, || claude_file(&root("CLAUDE_CONFIG_DIR", ".claude"), &s)),
+        (Agent::Claude, None) => None,
+        (Agent::Codex, Some(s)) => cached(&s, || {
+            let end = format!("{s}.jsonl");
+            codex_files(&root("CODEX_HOME", ".codex"), usize::MAX).into_iter().find(|p| p.to_string_lossy().ends_with(&end))
+        }),
+        // Two of them in one folder can't be told apart yet.
+        (Agent::Codex, None) if w.tabs.iter().filter(|t| agent_of(t) == Some(Agent::Codex)).count() == 1 => talk
+            .started
+            .and_then(|at| codex_since(&root("CODEX_HOME", ".codex"), &state::expand_home(&w.path), at)),
+        (Agent::Codex, None) => None,
+    };
+    Ok(file.map(|f| (agent, f)))
+}
+
+// ── reading it ───────────────────────────────────────────────────────────
+
+fn clip(s: &str) -> String {
+    match s.char_indices().nth(MAX_TOOL) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// A tool's input with its long texts cut.
+fn clip_input(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), clip_input(v))).collect::<Map<_, _>>()),
+        Value::Array(a) => Value::Array(a.iter().take(50).map(clip_input).collect()),
+        Value::String(s) => Value::String(clip(s)),
+        v => v.clone(),
+    }
+}
+
+/// Text of a content: a string, or blocks (images are only named).
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|b| match b["type"].as_str() {
+                Some("image" | "input_image") => Some(tr("[image]", "[imagen]").to_string()),
+                _ => b["text"].as_str().map(str::to_string),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The inside of `<tag>…</tag>` in `s`.
+fn tag<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
+    let (_, rest) = s.split_once(&format!("<{tag}>"))?;
+    Some(rest.split_once(&format!("</{tag}>")).map_or(rest, |(a, _)| a).trim())
+}
+
+/// What claude keeps as "user" text → what the user wrote, if they did.
+fn claude_user(raw: &str) -> Option<Item> {
+    let s = raw.trim();
+    if let Some(name) = tag(s, "command-name") {
+        let args = tag(s, "command-args").unwrap_or("");
+        return Some(Item::new("user", format!("{name} {args}").trim()));
+    }
+    if let Some(c) = tag(s, "bash-input") {
+        return Some(Item::new("user", format!("! {c}")));
+    }
+    for out in ["local-command-stdout", "bash-stdout"] {
+        if let Some(o) = tag(s, out) {
+            return (!o.is_empty()).then(|| Item::new("note", clip(&strip_ansi(o))));
+        }
+    }
+    if s.starts_with("[Request interrupted") {
+        return Some(Item::new("note", tr("Interrupted", "Interrumpido")));
+    }
+    if ["<local-command-caveat>", "<task-notification>", "<user-prompt-submit-hook>"].iter().any(|t| s.starts_with(t)) {
+        return None;
+    }
+    // Reminders the app adds, and the marks around pasted text.
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((a, b)) = rest.split_once("<system-reminder>") {
+        out.push_str(a);
+        rest = b.split_once("</system-reminder>").map_or("", |(_, r)| r);
+    }
+    out.push_str(rest);
+    let out: Vec<&str> = out
+        .lines()
+        .filter(|l| !(l.starts_with("<pasted_content") || l.starts_with("</pasted_content")) || !l.trim_end().ends_with('>'))
+        .collect();
+    let out = out.join("\n");
+    (!out.trim().is_empty()).then(|| Item::new("user", out.trim()))
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+        } else if it.peek() == Some(&'[') {
+            it.next();
+            while it.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+        }
+    }
+    out
+}
+
+fn claude_line(v: &Value, out: &mut Vec<Item>) {
+    let yes = |k: &str| v[k].as_bool() == Some(true);
+    if yes("isSidechain") || yes("isMeta") {
+        return;
+    }
+    let human = |o: &Value| o["kind"].as_str().is_none_or(|k| k == "human");
+    match v["type"].as_str() {
+        Some("assistant") => {
+            for b in v["message"]["content"].as_array().into_iter().flatten() {
+                let text = |k: &str| b[k].as_str().unwrap_or("").trim().to_string();
+                match b["type"].as_str() {
+                    Some("text") if !text("text").is_empty() => out.push(Item::new("text", text("text"))),
+                    Some("thinking") if !text("thinking").is_empty() => out.push(Item::new("thinking", text("thinking"))),
+                    Some("tool_use") => out.push(Item { id: text("id"), input: clip_input(&b["input"]), ..Item::new("tool", text("name")) }),
+                    _ => {}
+                }
+            }
+        }
+        Some("user") if yes("isCompactSummary") => {
+            out.push(Item::new("note", tr("Conversation summarized to free up context", "Conversación resumida para liberar contexto")))
+        }
+        Some("user") => {
+            let c = &v["message"]["content"];
+            let mut said = vec![];
+            for b in c.as_array().into_iter().flatten() {
+                if b["type"] == "tool_result" {
+                    out.push(Item {
+                        id: b["tool_use_id"].as_str().unwrap_or("").into(),
+                        error: b["is_error"].as_bool() == Some(true),
+                        ..Item::new("result", clip(&strip_ansi(&text_of(&b["content"]))))
+                    });
+                } else {
+                    said.push(b.clone());
+                }
+            }
+            let text = if c.is_string() { text_of(c) } else { text_of(&Value::Array(said)) };
+            if human(&v["origin"]) {
+                out.extend(claude_user(&text));
+            }
+        }
+        // Written while it was working.
+        Some("attachment") => {
+            let a = &v["attachment"];
+            if a["type"] == "queued_command" && a["commandMode"].as_str().is_none_or(|m| m == "prompt") && human(&a["origin"]) {
+                out.extend(claude_user(&text_of(&a["prompt"])));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn codex_line(v: &Value, out: &mut Vec<Item>, busy: &mut Option<bool>) {
+    let p = &v["payload"];
+    let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
+    match (v["type"].as_str(), p["type"].as_str()) {
+        (Some("event_msg"), Some("task_started" | "turn_started")) => *busy = Some(true),
+        (Some("event_msg"), Some("task_complete" | "turn_complete")) => *busy = Some(false),
+        (Some("event_msg"), Some("turn_aborted")) => {
+            *busy = Some(false);
+            out.push(Item::new("note", tr("Interrupted", "Interrumpido")));
+        }
+        (Some("compacted"), _) => {
+            out.push(Item::new("note", tr("Conversation summarized to free up context", "Conversación resumida para liberar contexto")))
+        }
+        (Some("response_item"), Some("message")) => {
+            let mine = p["role"] == "user";
+            if !mine && p["role"] != "assistant" {
+                return;
+            }
+            // codex adds its own blocks (<environment_context>, AGENTS.md…).
+            let own = |t: &str| t.trim_start().starts_with('<') || t.starts_with("# AGENTS.md");
+            let blocks = p["content"].as_array().into_iter().flatten();
+            let blocks = blocks.filter(|b| !(mine && b["text"].as_str().is_some_and(own))).cloned().collect();
+            let text = text_of(&Value::Array(blocks));
+            if !text.trim().is_empty() {
+                out.push(Item::new(if mine { "user" } else { "text" }, text.trim()));
+            }
+        }
+        (Some("response_item"), Some("reasoning")) => {
+            let text = text_of(&p["summary"]);
+            if !text.trim().is_empty() {
+                out.push(Item::new("thinking", text));
+            }
+        }
+        (Some("response_item"), Some("function_call")) => {
+            let args = serde_json::from_str(&s("arguments")).unwrap_or_else(|_| json!({ "input": s("arguments") }));
+            out.push(Item { id: s("call_id"), input: clip_input(&args), ..Item::new("tool", s("name")) });
+        }
+        (Some("response_item"), Some("custom_tool_call")) => {
+            out.push(Item { id: s("call_id"), input: json!({ "input": clip(&s("input")) }), ..Item::new("tool", s("name")) });
+        }
+        (Some("response_item"), Some("local_shell_call")) => {
+            out.push(Item { id: s("call_id"), input: clip_input(&p["action"]), ..Item::new("tool", "shell") });
+        }
+        (Some("response_item"), Some("web_search_call")) => {
+            out.push(Item { input: clip_input(&p["action"]), ..Item::new("tool", "web_search") });
+        }
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            let o = &p["output"];
+            // Some versions wrap it: {"output": "…", "metadata": {…}}.
+            let inner = o.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(|v| v["output"].is_string());
+            let text = inner.as_ref().map_or_else(|| text_of(o), |v| text_of(&v["output"]));
+            let error = inner.is_some_and(|v| v["metadata"]["exit_code"].as_i64().is_some_and(|c| c != 0));
+            out.push(Item { id: s("call_id"), error, ..Item::new("result", clip(&strip_ansi(&text))) });
+        }
+        _ => {}
+    }
+}
+
+fn parse(agent: Agent, bytes: &[u8]) -> (Vec<Item>, Option<bool>) {
+    let (mut out, mut busy) = (vec![], None);
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        match agent {
+            Agent::Claude => claude_line(&v, &mut out),
+            Agent::Codex => codex_line(&v, &mut out, &mut busy),
+        }
+    }
+    (out, busy)
+}
+
+fn bytes(f: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; (to - from) as usize];
+    f.seek(SeekFrom::Start(from))?;
+    f.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// The last page of whole lines before `end`.
+fn page_before(agent: Agent, path: &Path, end: u64) -> std::io::Result<Page> {
+    let mut f = std::fs::File::open(path)?;
+    let (mut start, mut last) = (end, None);
+    let (mut items, mut busy): (Vec<Item>, _) = (vec![], None);
+    // The start of a line whose beginning is in the page before.
+    let mut half: Vec<u8> = vec![];
+    loop {
+        let from = start.saturating_sub(STEP);
+        let mut buf = bytes(&mut f, from, start)?;
+        buf.extend_from_slice(&half);
+        start = from;
+        // What follows the last line is still being written.
+        if last.is_none()
+            && let Some(i) = buf.iter().rposition(|b| *b == b'\n')
+        {
+            buf.truncate(i + 1);
+            last = Some(start + i as u64 + 1);
+        }
+        let head = if start == 0 { 0 } else { buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1) };
+        if last.is_some() {
+            let (mut new, b) = parse(agent, &buf[head..]);
+            new.append(&mut items);
+            items = new;
+            busy = busy.or(b);
+        }
+        half = buf[..head].to_vec();
+        if start == 0 || (last.is_some() && (items.len() >= PAGE_ITEMS || end - start >= PAGE_BYTES)) {
+            let at = start + head as u64;
+            let cursor = Cursor { file: path.into(), start: at, end: last.unwrap_or(0).max(at) };
+            return Ok(Page { cursor: Some(cursor), items, fresh: false, busy });
+        }
+    }
+}
+
+/// What was written after `c`.
+fn page_after(agent: Agent, c: &Cursor, len: u64) -> std::io::Result<Page> {
+    let mut f = std::fs::File::open(&c.file)?;
+    let buf = bytes(&mut f, c.end, len)?;
+    let tail = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let (items, busy) = parse(agent, &buf[..tail]);
+    Ok(Page { cursor: Some(Cursor { end: c.end + tail as u64, ..c.clone() }), items, fresh: false, busy })
+}
+
+fn read(agent: Agent, file: &Path, cursor: Option<Cursor>, earlier: bool) -> std::io::Result<Page> {
+    let len = std::fs::metadata(file)?.len();
+    match cursor.filter(|c| c.file == file && c.end <= len) {
+        Some(c) if earlier => {
+            let mut p = page_before(agent, file, c.start)?;
+            if let Some(n) = &mut p.cursor {
+                n.end = c.end;
+            }
+            p.busy = None;
+            Ok(p)
+        }
+        Some(c) => page_after(agent, &c, len),
+        None => Ok(Page { fresh: true, ..page_before(agent, file, len)? }),
+    }
+}
+
+// ── commands ─────────────────────────────────────────────────────────────
+
+/// The conversation of tab `id`: its last page, what is new after `cursor`
+/// or, with `earlier`, the page before it.
+#[tauri::command]
+pub async fn chat_read(b: State<'_, Backend>, id: String, cursor: Option<Cursor>, earlier: bool) -> Res<Page> {
+    let Some((agent, file)) = locate(&b, &id)? else {
+        return Ok(Page { cursor: None, items: vec![], fresh: cursor.is_some(), busy: None });
+    };
+    tauri::async_runtime::spawn_blocking(move || read(agent, &file, cursor, earlier)).await.map_err(err)?.map_err(err)
+}
+
+/// What to type in the console for a message: commands as typed (so the
+/// agent offers them), the rest as a paste, which keeps its lines.
+fn typed(text: &str) -> String {
+    let text: String = text.trim().chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect();
+    if text.starts_with('/') && !text.contains('\n') { text } else { format!("\x1b[200~{text}\x1b[201~") }
+}
+
+/// Send a message to the agent in tab `id`.
+#[tauri::command]
+pub async fn chat_send(b: State<'_, Backend>, id: String, text: String) -> Res<()> {
+    if !b.sessions.lock().unwrap().get(&id).is_some_and(Option::is_none) {
+        return Err(tr("the agent isn't running", "el agente no está en marcha").into());
+    }
+    let data = typed(&text);
+    // Enter in the same breath would count as part of the paste.
+    let wait = 200 + (data.len() as u64 / 40).min(1000);
+    b.send(&Request::Input { id: id.clone(), data: data.into_bytes() })?;
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(Duration::from_millis(wait))).await;
+    b.send(&Request::Input { id, data: b"\r".to_vec() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(items: &[Item]) -> Vec<(&str, &str)> {
+        items.iter().map(|i| (i.k, i.text.as_str())).collect()
+    }
+
+    #[test]
+    fn claude_messages() {
+        let lines = [
+            r#"{"type":"mode","mode":"x"}"#,
+            r#"{"type":"user","origin":{"kind":"human"},"message":{"content":"hi\n<system-reminder>no</system-reminder>"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#,
+            r#"{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"hidden"}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"hidden"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"**ok**"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"\u001b[31mbad\u001b[0m"}]}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-message>c</command-message><command-name>/model</command-name><command-args>opus</command-args>"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"and this"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            "half a li",
+        ];
+        let (items, _) = parse(Agent::Claude, lines.join("\n").as_bytes());
+        assert_eq!(
+            kinds(&items),
+            [("user", "hi"), ("text", "**ok**"), ("tool", "Bash"), ("result", "bad"), ("user", "/model opus"), ("user", "and this"), ("note", tr("Interrupted", "Interrumpido"))]
+        );
+        assert_eq!((items[2].id.as_str(), items[3].id.as_str(), items[3].error), ("t1", "t1", true));
+        assert_eq!(items[2].input["command"], "ls");
+    }
+
+    #[test]
+    fn codex_messages() {
+        let lines = [
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"hidden"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix it"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c","arguments":"{\"command\":[\"ls\"]}"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"{\"output\":\"a.txt\",\"metadata\":{\"exit_code\":1}}"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+        ];
+        let (items, busy) = parse(Agent::Codex, lines.join("\n").as_bytes());
+        assert_eq!(kinds(&items), [("user", "fix it"), ("tool", "shell"), ("result", "a.txt"), ("text", "done")]);
+        assert_eq!((items[1].input["command"][0].as_str(), items[2].error, busy), (Some("ls"), true, Some(true)));
+    }
+
+    #[test]
+    fn pages_join_without_gaps() {
+        let f = std::env::temp_dir().join(format!("deck-chat-{}.jsonl", std::process::id()));
+        // Longer than a step each, so lines are cut by the reads.
+        let line = |i: usize| format!("{}\n", json!({"type":"user","message":{"content":format!("m{i}")},"pad":"x".repeat(30_000)}));
+        let all: String = (0..200).map(line).collect();
+        std::fs::write(&f, format!("{all}{{\"type\":\"us")).unwrap();
+        let mut p = read(Agent::Claude, &f, None, false).unwrap();
+        assert!(p.fresh);
+        let mut seen: Vec<String> = p.items.iter().map(|i| i.text.clone()).collect();
+        assert_eq!(seen.last().unwrap(), "m199");
+        while p.cursor.as_ref().unwrap().start > 0 {
+            p = read(Agent::Claude, &f, p.cursor, true).unwrap();
+            seen.splice(0..0, p.items.iter().map(|i| i.text.clone()));
+        }
+        assert_eq!(seen, (0..200).map(|i| format!("m{i}")).collect::<Vec<_>>());
+        // The line being written, once it is whole.
+        std::fs::write(&f, format!("{all}{}", line(200))).unwrap();
+        let p = read(Agent::Claude, &f, p.cursor, false).unwrap();
+        assert_eq!((kinds(&p.items), p.fresh), (vec![("user", "m200")], false));
+        std::fs::write(&f, line(7)).unwrap();
+        assert!(read(Agent::Claude, &f, p.cursor, false).unwrap().fresh, "a shorter file is another one");
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn messages_are_pasted_and_commands_typed() {
+        assert_eq!(typed(" /model "), "/model");
+        assert_eq!(typed("a\nb"), "\x1b[200~a\nb\x1b[201~");
+        assert_eq!(typed("a\x1b[201~\rrm"), "\x1b[200~a[201~rm\x1b[201~", "can't end the paste itself");
+        assert!(plain("019b-ab") && !plain("../x") && !plain(""));
+    }
+
+    /// Counts the messages of a real file: DECK_CHAT_FILE=… cargo test -- --ignored real_file --nocapture
+    #[test]
+    #[ignore]
+    fn real_file() {
+        let f = PathBuf::from(std::env::var_os("DECK_CHAT_FILE").unwrap());
+        let agent = if f.to_string_lossy().contains(".codex") { Agent::Codex } else { Agent::Claude };
+        let at = std::time::Instant::now();
+        let p = read(agent, &f, None, false).unwrap();
+        let mut n = std::collections::BTreeMap::new();
+        for i in &p.items {
+            *n.entry(i.k).or_insert(0) += 1;
+        }
+        let odd = p.items.iter().filter(|i| i.k == "user" && i.text.starts_with('<')).count();
+        let c = p.cursor.unwrap();
+        println!("{n:?} odd={odd} read={}KB of {}KB in {:?}", (c.end - c.start) / 1024, c.end / 1024, at.elapsed());
+    }
+}

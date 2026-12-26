@@ -33,9 +33,14 @@
             <div id="tabs"></div>
             <button id="new-tab" class="icon" title="Nueva tab (⌘T)" data-en-title="New tab (⌘T)">+</button>
             <div class="spacer" data-tauri-drag-region></div>
+            <div id="view-seg" class="segc" hidden>
+              <button id="view-chat" type="button">Chat</button>
+              <button id="view-term" type="button">Terminal</button>
+            </div>
             <button id="cmd-btn" title="Comandos personalizados" data-en-title="Custom commands"><span class="plus">+</span><span class="lbl" data-en="Command">Comando</span></button>
           </div>
           <div id="term-host"></div>
+          <div id="chat-host" hidden></div>
           <div id="page-host" hidden></div>
           <div id="term-empty" class="empty">
             <p data-en="No tabs in this workspace.">Sin tabs en este workspace.</p>
