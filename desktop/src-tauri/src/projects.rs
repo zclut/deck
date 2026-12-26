@@ -144,6 +144,30 @@ pub fn project_remove(b: State<Backend>, index: usize) -> Res<()> {
     b.save(&projects, active)
 }
 
+/// Move the project at `index` (called `name`) to position `to`.
+#[tauri::command]
+pub fn project_move(b: State<Backend>, index: usize, name: String, to: usize) -> Res<()> {
+    let (mut projects, active) = b.load()?;
+    // The list may have changed while it was dragged.
+    if projects.get(index).is_none_or(|p| p.name != name) {
+        return Err(tr("project not found", "proyecto no encontrado").into());
+    }
+    let active = move_item(&mut projects, index, to, active);
+    b.save(&projects, active)
+}
+
+/// Move `list[from]` to `to`; returns where `active` ends up.
+fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize, active: usize) -> usize {
+    let item = list.remove(from);
+    let to = to.min(list.len());
+    list.insert(to, item);
+    if active == from {
+        return to;
+    }
+    let active = if active > from { active - 1 } else { active };
+    if active >= to { active + 1 } else { active }
+}
+
 /// Rename folder `folder` of project `project` (only its name in deck).
 #[tauri::command]
 pub fn folder_rename(b: State<Backend>, project: usize, folder: usize, name: String) -> Res<()> {
@@ -219,4 +243,23 @@ pub async fn workspace_delete(b: State<'_, Backend>, repo: PathBuf, path: PathBu
     }
     b.save(&projects, active)?;
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_keeps_the_active_one() {
+        for from in 0..4 {
+            for to in 0..5 {
+                for active in 0..4 {
+                    let mut l = vec!['a', 'b', 'c', 'd'];
+                    let (moved, shown) = (l[from], l[active]);
+                    let now = move_item(&mut l, from, to, active);
+                    assert_eq!((l[to.min(3)], l[now], l.len()), (moved, shown, 4));
+                }
+            }
+        }
+    }
 }

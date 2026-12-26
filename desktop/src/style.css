@@ -100,6 +100,7 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .drag-strip { height: 30px; flex: none; }
 .side-title { font-size: 11px; color: var(--text-3); padding: 4px 8px 6px; }
 .project { margin-bottom: 10px; }
+.project.dragging { background: var(--bg-2); border-radius: 7px; opacity: .85; }
 .row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
 .row:hover { background: var(--bg-2); }

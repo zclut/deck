@@ -378,7 +378,7 @@ async function startTab(cmd: "open_tab" | "restart_tab", id: string, rows: numbe
 // ── sidebar ─────────────────────────────────────────────────────────────
 
 function renderTree() {
-  if (renaming) return;
+  if (renaming || sorting) return;
   const root = $("tree");
   root.replaceChildren();
   tree.projects.forEach((p, pi) => {
@@ -415,6 +415,15 @@ function renderTree() {
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
       renderTree();
     };
+    dragSort(head, box, root, async () => {
+      try {
+        await invoke("project_move", { index: pi, name: p.name, to: [...root.children].indexOf(box) });
+      } catch (e) {
+        toast(e);
+      }
+      await reload();
+      renderTree();
+    });
     box.append(head);
     if (!folded) {
       for (const f of p.folders) {
@@ -506,6 +515,8 @@ function popMenu(x: number, y: number, entries: ([string, () => void, string?] |
 /// Edit a row's name in place: ⏎ saves, Esc or leaving cancels.
 /// A name is being typed in the sidebar: it must not be redrawn.
 let renaming = false;
+/// Something is being dragged to another place: the same.
+let sorting = false;
 
 function renameInline(row: HTMLElement, current: string, save: (name: string) => Promise<void>) {
   const label = row.querySelector<HTMLElement>(".grow");
@@ -1076,7 +1087,7 @@ async function commandsMenu(anchor: HTMLElement) {
       m.hidden = true;
       runCommand(c.name);
     };
-    dragCommand(it, list);
+    dragSort(it, it, list, () => saveCommandOrder([...list.children].map((x) => (x as HTMLElement).dataset.name!)));
     list.append(it);
   }
   m.append(list);
@@ -1094,19 +1105,25 @@ async function commandsMenu(anchor: HTMLElement) {
   placeMenu(m, anchor);
 }
 
-/// Move a command in the list by dragging it.
-function dragCommand(it: HTMLElement, list: HTMLElement) {
-  it.onpointerdown = (down) => {
-    if (down.button !== 0) return;
+/// Drag `it` by `handle` to another place in `list`; `drop` runs if it moved.
+function dragSort(handle: HTMLElement, it: HTMLElement, list: HTMLElement, drop: () => void) {
+  handle.onpointerdown = (down) => {
+    if (down.button !== 0 || (down.target as HTMLElement).closest("button, input")) return;
+    const start = [...list.children];
     let moved = false;
     const move = (e: PointerEvent) => {
       if (!moved && Math.abs(e.clientY - down.clientY) < 5) return;
-      if (!moved) it.classList.add("dragging");
-      moved = true;
-      const others = [...list.children].filter((x) => x !== it) as HTMLElement[];
-      const next = others.find((x) => {
+      if (!moved) {
+        moved = sorting = true;
+        it.classList.add("dragging");
+        document.body.classList.add("tab-dragging");
+      }
+      const view = list.getBoundingClientRect();
+      if (e.clientY < view.top + 24) list.scrollTop -= 8;
+      else if (e.clientY > view.bottom - 24) list.scrollTop += 8;
+      const next = ([...list.children] as HTMLElement[]).find((x) => {
         const r = x.getBoundingClientRect();
-        return e.clientY < r.top + r.height / 2;
+        return x !== it && e.clientY < r.top + r.height / 2;
       });
       if ((next ?? null) !== it.nextElementSibling) list.insertBefore(it, next ?? null);
     };
@@ -1114,16 +1131,19 @@ function dragCommand(it: HTMLElement, list: HTMLElement) {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
-      it.classList.remove("dragging");
       if (!moved) return;
-      // The click that ends the drag must not run anything.
+      sorting = false;
+      it.classList.remove("dragging");
+      document.body.classList.remove("tab-dragging");
+      // The click that ends the drag must not open or run anything.
       const stop = (e: Event) => {
         e.stopPropagation();
         e.preventDefault();
       };
       addEventListener("click", stop, { capture: true, once: true });
       setTimeout(() => removeEventListener("click", stop, true), 50);
-      saveCommandOrder([...list.children].map((x) => (x as HTMLElement).dataset.name!));
+      if ([...list.children].some((x, i) => x !== start[i])) drop();
+      else setTimeout(renderTree, 60); // what changed meanwhile, after that click
     };
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);

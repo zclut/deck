@@ -836,7 +836,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove,
+            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove, projects::project_move,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,
