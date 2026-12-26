@@ -10,6 +10,7 @@
     <div id="app">
       <section id="ws-view">
         <nav id="sidebar">
+          <div id="left-grip" title="Arrastra para cambiar el ancho" data-en-title="Drag to resize"></div>
           <div class="drag-strip" data-tauri-drag-region></div>
           <div class="lnav">
             <button id="nav-search" class="lnav-search" title="Ir a workspace, tab o fichero (⌘K)" data-en-title="Go to workspace, tab or file (⌘K)">
@@ -26,9 +27,9 @@
             </button>
           </div>
           <section class="lsec" id="lsec-bots"><div id="bots-pane" class="pane"></div></section>
-          <div class="lsec-head" data-tauri-drag-region>
+          <div id="tree-head" class="lsec-head">
             <span class="grow" data-en="Projects">Proyectos</span>
-            <button id="fold-all" class="lsec-btn" title="Plegar o desplegar todos" data-en-title="Fold or unfold them all"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6 3.5-3.5L11.5 6M4.5 10l3.5 3.5 3.5-3.5"/></svg></button>
+            <button id="fold-all" class="lsec-btn" title="Plegar o desplegar estos proyectos" data-en-title="Fold or unfold these projects"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6 3.5-3.5L11.5 6M4.5 10l3.5 3.5 3.5-3.5"/></svg></button>
             <button id="add-project" class="lsec-btn" title="Nuevo proyecto desde una carpeta" data-en-title="New project from a folder">+</button>
           </div>
           <div id="tree"></div>

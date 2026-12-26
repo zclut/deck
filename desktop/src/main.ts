@@ -384,6 +384,7 @@ async function startTab(cmd: "open_tab" | "restart_tab", id: string, rows: numbe
 
 function renderTree() {
   if (renaming || sorting) return;
+  drawListTitle();
   const root = $("tree");
   root.replaceChildren();
   const drawProject = (p: ProjectInfo, pi: number) => {
@@ -554,7 +555,14 @@ function groupRow(name: string, list: number[], root: HTMLElement): HTMLElement 
   const tabs = list.flatMap((i) => tree.projects[i].folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs)));
   if (shut && tabs.some((x) => agentOf(x) === "waiting")) r.append(el("span", "dot waiting"));
   if (shut) r.append(el("span", "muted", String(list.length)));
-  const add = el("button", "row-btn", "+");
+  const all = el("button", "lsec-btn");
+  all.innerHTML = FOLD_ICON;
+  all.title = t(`Fold or unfold the projects of “${name}”`, `Plegar o desplegar los proyectos de «${name}»`);
+  all.onclick = (e) => {
+    e.stopPropagation();
+    foldAll(name);
+  };
+  const add = el("button", "lsec-btn", "+");
   add.title = t(`New project in “${name}”`, `Nuevo proyecto en «${name}»`);
   add.onclick = (e) => {
     e.stopPropagation();
@@ -571,7 +579,8 @@ function groupRow(name: string, list: number[], root: HTMLElement): HTMLElement 
       arrange(g);
     }],
   ]);
-  r.append(add, moreBtn(menu));
+  r.append(moreBtn(menu), all, add);
+  r.title = name;
   r.oncontextmenu = (e) => {
     e.preventDefault();
     menu(e.clientX, e.clientY);
@@ -626,15 +635,40 @@ function fold(key: string, shut: boolean) {
   renderTree();
 }
 
-/// Everything closed, or everything open when it already is.
-function foldAll() {
-  const names = tree.projects.map((p) => p.name);
-  const shut = !names.every((n) => collapsed.has(n));
-  // The groups stay as they are.
-  for (const k of [...collapsed]) if (!k.startsWith("\n")) collapsed.delete(k);
+/// Close every project of a group ("": the ones without), or open them all
+/// when they already are.
+function foldAll(group: string) {
+  const names = (grouped().get(group) ?? []).map((i) => tree.projects[i].name);
+  // Out of sight, there is nothing to close: show them.
+  const hidden = collapsed.delete(groupKey(group));
+  const shut = !hidden && !names.every((n) => collapsed.has(n));
+  for (const k of [...collapsed]) if (names.some((n) => k === n || k.startsWith(`${n}\n`))) collapsed.delete(k);
   if (shut) names.forEach((n) => collapsed.add(n));
   localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
   renderTree();
+}
+const FOLD_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6 3.5-3.5L11.5 6M4.5 10l3.5 3.5 3.5-3.5"/></svg>`;
+
+/// The heading of the projects without a group, with the name it was given.
+function drawListTitle() {
+  const label = $("tree-head").querySelector<HTMLElement>(".grow, .row-edit")!;
+  const name = getSetting<string>("projectsTitle") || t("Projects", "Proyectos");
+  if (label.textContent === name && label.classList.contains("grow")) return;
+  const now = el("span", "grow", name);
+  now.title = name;
+  now.ondblclick = renameList;
+  label.replaceWith(now);
+}
+function renameList() {
+  renameInline($("tree-head"), $("tree-head").querySelector(".grow")!.textContent!, (name) => setSetting("projectsTitle", name));
+}
+function listMenu(x: number, y: number) {
+  popMenu(x, y, [
+    [t("Rename", "Renombrar"), renameList],
+    ...(getSetting("projectsTitle") ? [[t("Default name", "Nombre por defecto"), () => setSetting("projectsTitle", undefined).then(renderTree, toast)] as [string, () => void]] : []),
+    null,
+    [t("New project…", "Nuevo proyecto…"), () => addProject()],
+  ]);
 }
 
 /// Workspaces whose list of consoles was opened or closed by hand; the rest
@@ -2504,6 +2538,31 @@ initNewWorkspace({
   },
 });
 
+// Drag the left bar's edge to resize it; a double click puts it back.
+$("left-grip").onmousedown = (e) => {
+  e.preventDefault();
+  const grip = $("left-grip"), root = document.documentElement;
+  grip.classList.add("drag");
+  const move = (m: MouseEvent) => {
+    root.style.setProperty("--left-w", `${Math.max(180, Math.min(480, window.innerWidth * 0.5, m.clientX))}px`);
+    fitActive();
+  };
+  const up = () => {
+    grip.classList.remove("drag");
+    localStorage.setItem("leftW", root.style.getPropertyValue("--left-w"));
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+};
+$("left-grip").ondblclick = () => {
+  document.documentElement.style.removeProperty("--left-w");
+  localStorage.removeItem("leftW");
+  fitActive();
+};
+if (localStorage.getItem("leftW")) document.documentElement.style.setProperty("--left-w", localStorage.getItem("leftW")!);
+
 // Drag the panel's left edge to resize it.
 $("side-grip").onmousedown = (e) => {
   e.preventDefault();
@@ -2781,7 +2840,12 @@ listen<string>("notification-open", (e) => {
   goToTab(e.payload);
 });
 initNotify(toast);
-$("fold-all").onclick = foldAll;
+$("fold-all").onclick = () => foldAll("");
+$("fold-all").before(moreBtn(listMenu));
+$("tree-head").oncontextmenu = (e) => {
+  e.preventDefault();
+  listMenu(e.clientX, e.clientY);
+};
 setInterval(() => {
   if (document.hidden) return;
   loadPorts();
@@ -2846,6 +2910,7 @@ setInterval(loadUsage, 5 * 60 * 1000);
 
 loadSettings().then(() => {
   drawSide();
+  renderTree();
   zoomConsoles(Number(getSetting("consoleFontSize")) || FONT.normal, false);
 });
 initFileOps({
