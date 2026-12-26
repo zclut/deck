@@ -1,24 +1,12 @@
-" Loaded after vim's own TypeScript. Two of its rules for arrow functions
-" take exponential time on common lines like `a.reduce((sum, x) => …)`, and
-" vim then switches the colors off ('redrawtime' exceeded). These are the
-" same rules without the repetition inside a repetition.
-if !hlexists('typescriptArrowFuncDef')
+" Instead of vim's own TypeScript and JavaScript: they tell few things apart
+" and, in TypeScript, common lines like `a.reduce((sum, x) => …)` take so long
+" that vim switches the colors off ('redrawtime' exceeded). A syntax file of
+" yours, or of a plugin, is left as it is.
+let s:lang = expand('<sfile>:t:r')
+if stridx(get(globpath(&runtimepath, 'syntax/' . s:lang . '.vim', 0, 1), 0, ''), $VIMRUNTIME) != 0
   finish
 endif
-let s:cpo = &cpo
-set cpo&vim
-syntax clear typescriptArrowFuncDef
-syntax match   typescriptArrowFuncDef          contained /\K\k*\s*=>/
-  \ contains=typescriptArrowFuncArg,typescriptArrowFunc
-  \ nextgroup=@typescriptExpression,typescriptBlock
-  \ skipwhite skipempty
-syntax match   typescriptArrowFuncDef          contained /(\%(\_[^()]\|(\_[^()]*)\)*)\_s*=>/
-  \ contains=typescriptArrowFuncArg,typescriptArrowFunc,@typescriptCallSignature
-  \ nextgroup=@typescriptExpression,typescriptBlock
-  \ skipwhite skipempty
-syntax region  typescriptArrowFuncDef          contained start=/(\%(\_[^()]\|(\_[^()]*)\)*):/ matchgroup=typescriptArrowFunc end=/=>/
-  \ contains=typescriptArrowFuncArg,typescriptTypeAnnotation,@typescriptCallSignature
-  \ nextgroup=@typescriptExpression,typescriptBlock
-  \ skipwhite skipempty keepend
-let &cpo = s:cpo
-unlet s:cpo
+syntax clear
+let g:deck_code = {'top': 1, 'jsx': s:lang !=# 'typescript'}
+runtime syntax/deck/code.vim
+let b:current_syntax = s:lang

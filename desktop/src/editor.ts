@@ -14,12 +14,13 @@ interface Theme {
   name: string;
   colors: Record<string, string>;
 }
-let themes: { ours: Theme[]; vim: string[] } = { ours: [], vim: [] };
+let themes: { ours: Theme[]; vim: string[]; default: string } = { ours: [], vim: [], default: "own" };
+const chosen = () => getSetting<string>("vimTheme") || themes.default;
 
 export async function loadThemes() {
   themes = await invoke<typeof themes>("themes").catch(() => themes) ?? themes;
 }
-const theme = () => themes.ours.find((x) => x.id === getSetting("vimTheme"));
+const theme = () => themes.ours.find((x) => x.id === chosen());
 /// The background of vim's theme, when it is one of deck's.
 export const vimBackground = () => theme()?.colors.bg ?? null;
 
@@ -159,15 +160,15 @@ export function initEditor(toast: (e: unknown) => void) {
           return o;
         };
         pick.replaceChildren(
-          opt("", t("Your vim's own", "El de tu vim")),
+          opt("own", t("Your vim's own", "El de tu vim")),
           ...themes.ours.map((x) => opt(x.id, x.name)),
           ...themes.vim.map((x) => opt(x, `vim: ${x}`)),
         );
-        pick.value = getSetting<string>("vimTheme") ?? "";
+        pick.value = chosen();
         drawLook();
       };
       pick.onchange = () => {
-        setSetting("vimTheme", pick.value || undefined).catch(toast);
+        setSetting("vimTheme", pick.value).catch(toast);
         drawLook();
       };
       fill();

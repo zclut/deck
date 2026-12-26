@@ -22,12 +22,16 @@ set ruler showcmd laststatus=2
 set backspace=indent,eol,start
 set incsearch hlsearch ignorecase smartcase
 set scrolloff=4
+" Long lines go on to the right: scroll there, or `:set wrap`.
+set nowrap sidescroll=1 sidescrolloff=4
 set wildmenu
 set mouse=a
 set autoindent expandtab shiftwidth=4 softtabstop=4
 set encoding=utf-8
 set ttimeout ttimeoutlen=50
 highlight LineNr ctermfg=8
+" Until you choose another in Settings, Editor.
+let g:deck_default_theme = 'one-dark-pro-darker'
 " Swap files (unsaved changes) next to this file, not in your projects.
 let s:swap = expand('<sfile>:p:h') . '/swap'
 silent! call mkdir(s:swap, 'p', 0700)
@@ -65,12 +69,22 @@ pub fn for_editor(editor: &str, config_dir: &Path, home: Option<&Path>) -> Resul
 /// `autosave` (there: on), `filetypes` and the user's own `syntax/`.
 pub const ADDED: &str = "vim";
 
-const SCRIPTS: [(&str, &str); 9] = [
+const SCRIPTS: [(&str, &str); 19] = [
     ("more/paint.vim", include_str!("vim/paint.vim")),
     ("deck.vim", include_str!("vim/deck.vim")),
     ("more/syntax/typescript.vim", include_str!("vim/typescript.vim")),
     ("more/syntax/typescriptreact.vim", include_str!("vim/typescript.vim")),
-    ("more/syntax/svelte.vim", include_str!("vim/svelte.vim")),
+    ("more/syntax/javascript.vim", include_str!("vim/typescript.vim")),
+    ("more/syntax/javascriptreact.vim", include_str!("vim/typescript.vim")),
+    ("more/syntax/deck/code.vim", include_str!("vim/code.vim")),
+    ("more/syntax/astro.vim", include_str!("vim/astro.vim")),
+    ("more/syntax/svelte.vim", include_str!("vim/astro.vim")),
+    ("more/syntax/rust.vim", include_str!("vim/extra.vim")),
+    ("more/syntax/python.vim", include_str!("vim/extra.vim")),
+    ("more/syntax/go.vim", include_str!("vim/extra.vim")),
+    ("more/syntax/css.vim", include_str!("vim/extra.vim")),
+    ("more/syntax/json.vim", include_str!("vim/extra.vim")),
+    ("more/syntax/html.vim", include_str!("vim/extra.vim")),
     ("more/syntax/mdx.vim", include_str!("vim/mdx.vim")),
     ("more/syntax/prisma.vim", include_str!("vim/prisma.vim")),
     ("more/syntax/wgsl.vim", include_str!("vim/wgsl.vim")),
@@ -80,6 +94,9 @@ const SCRIPTS: [(&str, &str); 9] = [
 /// deck's themes: `[{id, name, colors: {bg, fg, …}}]`. One Dark Pro's
 /// colors are Binaryify's (MIT).
 pub const THEMES: &str = include_str!("vim/themes.json");
+
+/// The theme when none was chosen: only for who has no config of their own.
+pub const DEFAULT_THEME: &str = "one-dark-pro-darker";
 
 /// Each theme as a colorscheme: file name and contents.
 fn theme_files() -> Vec<(String, String)> {
@@ -133,7 +150,7 @@ pub fn is_language(s: &str) -> bool {
 }
 
 /// What the open vims read: does it save by itself, its colorscheme (None:
-/// the user's own), and the language of each file ending (or whole name).
+/// not chosen; "own": the one of the user's config), and the language of each file ending (or whole name).
 pub fn write_options(config_dir: &Path, autosave: bool, theme: Option<&str>, types: &[(String, String)]) -> Result<()> {
     let dir = config_dir.join(ADDED);
     let put = |name: &str, text: Option<String>| -> Result<()> {
@@ -210,8 +227,8 @@ mod tests {
         assert_eq!(look("a.foo", "def x(): pass", (1, 1)), "python python pythonStatement", "mapped by the user");
         assert_eq!(look("a.bar", "hello", (1, 1)), "mine mine mineWord", "a syntax file of the user's");
         assert_eq!(look("Buildfile", "a: b", (1, 1)), "make make makeTarget");
-        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  const a: number = 1;\n</script>\n{#if a}<b on:click={go}>x</b>{/if}\n", (4, 2)), "svelte svelte svelteBlock");
-        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  interface A { b: number }\n</script>\n", (2, 3)), "svelte svelte typescriptInterfaceKeyword");
+        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  const a: number = 1;\n</script>\n{#if a}<b on:click={go}>x</b>{/if}\n", (4, 2)), "svelte svelte deckKw");
+        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  interface A { b: number }\n</script>\n", (2, 3)), "svelte svelte deckKw");
         assert_eq!(look("schema.prisma", "model User {\n  id Int @id\n}\n", (2, 6)), "prisma prisma prismaType");
         assert_eq!(look("a.mdx", "import A from 'a'\n\n# Hi\n\n<A b=\"c\" />\n", (5, 2)), "mdx mdx mdxTagName");
         assert_eq!(look("a.ex", "defmodule A.B do\nend\n", (1, 1)), "elixir elixir elixirDefine");
@@ -220,9 +237,13 @@ mod tests {
         // Vim's own rules take minutes on this one.
         let ts = "export function t() {\n  const net = cart.lines.reduce((sum, l) => sum + l.price * l.qty, 0);\n  if (net === 0) {\n    return 1;\n  }\n}\n";
         let start = std::time::Instant::now();
-        assert_eq!(look("a.ts", ts, (2, 42)), "typescript typescript typescriptArrowFunc");
-        assert_eq!(look("a.tsx", ts, (4, 5)), "typescriptreact typescriptreact typescriptStatementKeyword");
-        assert!(start.elapsed().as_secs() < 5);
+        assert_eq!(look("a.ts", ts, (2, 45)), "typescript typescript deckVar");
+        assert_eq!(look("a.tsx", ts, (4, 5)), "typescriptreact typescriptreact deckKw");
+        let astro = "---\nconst g = list(Astro.props.x).sort((a, b) => a.f);\n---\n<ul class=\"a\" set:html={g.map((t) => t.x)} />\n<p>const x</p>\n";
+        for (at, group) in [((1, 1), "deckCom"), ((2, 11), "deckFn"), ((2, 16), "deckType"), ((2, 15), "deckB1"), ((2, 36), "deckB2"), ((4, 2), "deckTag"), ((4, 5), "deckAttr"), ((4, 27), "deckFn"), ((5, 4), "")] {
+            assert_eq!(look("a.astro", astro, at), format!("astro astro {group}").trim(), "{at:?}");
+        }
+        assert!(start.elapsed().as_secs() < 10);
     }
 
     #[test]
@@ -251,7 +272,8 @@ mod tests {
             assert!(look(Some(&id)).starts_with(&format!("{id} 1 #")), "{id}");
         }
         assert!(look(Some("habamax")).starts_with("habamax 1 "), "vim's own too");
-        assert!(look(None).starts_with("- 0 "), "nothing chosen: as always");
+        assert!(look(Some("own")).starts_with("- 0 "), "vim's colors");
+        assert!(look(None).starts_with(DEFAULT_THEME), "nothing chosen and no config");
     }
 
     #[test]

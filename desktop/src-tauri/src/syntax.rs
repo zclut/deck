@@ -50,7 +50,9 @@ pub fn themes() -> Res<serde_json::Value> {
     for v in std::fs::read_dir("/usr/share/vim").into_iter().flatten().filter_map(Result::ok) {
         own.extend(names(&v.path().join("colors")));
     }
-    Ok(serde_json::json!({ "ours": ours, "vim": own }))
+    let bare = std::env::var_os("HOME").is_some_and(|h| !vimrc::user_has_config(Path::new(&h)));
+    let default = if bare { vimrc::DEFAULT_THEME } else { "own" };
+    Ok(serde_json::json!({ "ours": ours, "vim": own, "default": default }))
 }
 
 /// Copy a syntax file to deck's folder. The language it is for, by its name.

@@ -1386,6 +1386,33 @@ function fitActive() {
 }
 new ResizeObserver(() => fitActive()).observe($("term-host"));
 
+// Sideways over a file in vim: xterm only passes up and down on, so this
+// sends vim its "wheel left" and "wheel right" (six columns each).
+let sideScroll = 0;
+$("term-host").addEventListener("wheel", (e) => {
+  const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+  const tm = activeTab ? terms.get(activeTab) : undefined;
+  if (!tm || e.metaKey || Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+  if (findTab(tm.id)?.t.kind !== "editor" || tm.term.modes.mouseTrackingMode === "none") return;
+  e.preventDefault();
+  e.stopPropagation();
+  const r = tm.box.querySelector(".xterm-screen")!.getBoundingClientRect();
+  const w = r.width / tm.term.cols;
+  const at = (v: number, size: number, max: number) => Math.min(max, Math.max(1, Math.floor(v / size) + 1));
+  const x = at(e.clientX - r.left, w, tm.term.cols), y = at(e.clientY - r.top, r.height / tm.term.rows, tm.term.rows);
+  if (Math.sign(dx) !== Math.sign(sideScroll)) sideScroll = 0;
+  sideScroll += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? dx : Math.sign(dx) * w * 6;
+  const n = Math.trunc(sideScroll / (w * 6));
+  if (!n) return;
+  sideScroll -= n * w * 6;
+  const b = n < 0 ? 66 : 67;
+  // The way vim asked for: xterm knows it, but doesn't tell.
+  const sgr = (tm.term as unknown as { _core: { coreMouseService: { activeEncoding: string } } })._core.coreMouseService.activeEncoding.startsWith("SGR");
+  if (!sgr && Math.max(x, y) > 223) return;
+  const one = sgr ? `\x1b[<${b};${x};${y}M` : `\x1b[M${String.fromCharCode(b + 32, x + 32, y + 32)}`;
+  send(tm.id, one.repeat(Math.abs(n)), !sgr);
+}, { capture: true, passive: false });
+
 // ⌘ + scroll over a console: up is bigger. A step every so many pixels, so
 // a trackpad doesn't jump; in the capture phase, before xterm scrolls.
 let zoomScroll = 0;

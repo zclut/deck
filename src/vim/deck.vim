@@ -7,6 +7,10 @@ let g:loaded_deck = 1
 let s:cpo = &cpo
 set cpo&vim
 let s:dir = expand('<sfile>:p:h')
+" The mouse codes that lose no steps and reach past column 223.
+if has('mouse_sgr') && &term =~# '^xterm'
+  set ttymouse=sgr
+endif
 
 " ── saving by itself ──
 " Looked up each time: it can be switched with files open.
@@ -85,10 +89,14 @@ augroup deck_filetypes
 augroup END
 
 " ── theme ──
-" The file `theme`: a colorscheme's name. Without it, your own colors.
+" The file `theme`: a colorscheme's name, or "own" for your colors. Without
+" it, One Dark Pro Darker if you have no config of your own.
 function! s:Theme(...) abort
   let f = s:dir . '/theme'
-  let name = filereadable(f) ? get(readfile(f, '', 1), 0, '') : ''
+  let name = filereadable(f) ? get(readfile(f, '', 1), 0, '') : get(g:, 'deck_default_theme', '')
+  if name ==# 'own'
+    let name = ''
+  endif
   if name !~# '^[A-Za-z0-9_-]*$' || name ==# get(s:, 'theme', '')
     return
   endif
