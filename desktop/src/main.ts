@@ -289,7 +289,7 @@ function allWs(): { p: ProjectInfo; f: FolderInfo; w: WsInfo }[] {
 function currentWs(): WsInfo | undefined {
   return allWs().find((x) => x.w.path === activeWs)?.w;
 }
-/// Marks the row of what holds the active workspace: with a bar and, when
+/// Marks the row of what holds the active workspace: brighter and, when it
 /// `hides` it (folded), as the selected row, telling which one it is.
 function markHere(row: HTMLElement, projects: ProjectInfo[], hides: boolean, folder?: FolderInfo) {
   const at = allWs().find((x) => x.w.path === activeWs);
