@@ -8,7 +8,7 @@ import { t } from "./i18n";
 
 /// The models worth showing first: the newest of each Claude family, or
 /// the first few of the others.
-function main(agent: string, list: [string, string][]): string[] {
+export function main(agent: string, list: [string, string][]): string[] {
   if (agent !== "claude") return list.slice(0, 3).map(([id]) => id);
   const seen = new Set<string>();
   const out: string[] = [];
@@ -24,7 +24,7 @@ function main(agent: string, list: [string, string][]): string[] {
 
 /// The agent's own model list, asked once per app run.
 const models = new Map<string, Promise<[string, string][]>>();
-function cachedModels(agent: string): Promise<[string, string][]> {
+export function cachedModels(agent: string): Promise<[string, string][]> {
   let p = models.get(agent);
   if (!p) {
     p = invoke<[string, string][]>("agent_models", { agent }).catch(() => []);

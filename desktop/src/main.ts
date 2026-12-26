@@ -61,8 +61,8 @@ interface TabInfo {
   file?: string;
   code: number | null;
   agent: AgentState | null;
-  /// It is an agent whose conversation can be shown as a chat.
-  chat?: boolean;
+  /// The agent whose conversation can be shown as a chat ("claude", "codex").
+  chat?: string | null;
 }
 interface WsInfo {
   name: string;
@@ -1807,6 +1807,7 @@ initChat({
     const x = findTab(id);
     return x ? agentOf(x.t) : null;
   },
+  agent: (id) => findTab(id)?.t.chat ?? null,
   dir: (id) => findTab(id)?.w.path ?? "",
   links: {
     open: (abs) => (activeWs && abs.startsWith(activeWs + "/") ? openPath(abs.slice(activeWs.length + 1)) : invoke("open_file", { path: abs }).catch(toast)),

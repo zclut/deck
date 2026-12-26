@@ -49,3 +49,23 @@ textarea.ch-input { flex: 1; min-width: 0; padding: 5px 0; border: 0; background
 #view-seg[hidden] { display: none; }
 #view-seg button { padding: 2px 8px; font-size: 12px; line-height: 18px; }
 .view-opts { display: flex; flex-direction: column; gap: 6px; }
+.ch-ask { max-width: 820px; margin: 0 auto; padding: 12px 14px; max-height: 60vh; overflow: auto; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 14px; outline: none; }
+.ch-ask[hidden], .ch-box[hidden], .ch-opts[hidden] { display: none; }
+.ch-ask:focus { border-color: var(--accent); }
+.ch-ask.sent { opacity: .6; pointer-events: none; }
+.ch-q { margin-bottom: 10px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
+.ch-choices { display: flex; flex-direction: column; gap: 4px; }
+button.ch-choice { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-1); color: var(--text); text-align: left; }
+button.ch-choice:hover, button.ch-choice:focus-visible { background: var(--bg-3); border-color: var(--line-2); }
+button.ch-choice.on { border-color: var(--accent); }
+.ch-choice kbd { flex: none; min-width: 18px; height: 18px; font: 11px/18px var(--mono); text-align: center; color: var(--text-2); background: var(--bg-3); border-radius: 5px; }
+.ch-choice.on kbd { background: var(--accent); color: #fff; }
+.ch-what { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+.ch-what small { display: block; font-size: 12px; color: var(--text-2); }
+input.ch-free { width: 100%; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 9px; background: var(--bg-1); color: var(--text); font: inherit; outline: none; }
+.ch-row { display: flex; gap: 6px; margin-top: 10px; font-size: 12.5px; }
+.ch-row button:not(.primary) { color: var(--text-2); }
+.ch-opts { display: flex; gap: 4px; max-width: 820px; margin: 6px auto 0; min-height: 26px; }
+.ch-opts button { width: auto; min-height: 0; max-width: 240px; padding: 3px 24px 3px 10px; font-size: 12px; color: var(--text-2); background: none; border: 1px solid transparent; border-radius: 7px; }
+.ch-opts button:hover { background: var(--bg-2); color: var(--text); }
+.ch-opts button.ch-codex { padding-right: 10px; }

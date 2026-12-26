@@ -206,7 +206,7 @@ fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<S
         "status": status,
         "code": code,
         "agent": agents.get(&t.id).map(|s| agent_str(*s)),
-        "chat": chat::has_chat(t),
+        "chat": chat::chat_agent(t),
         "file": match &t.kind { TabKind::Editor { file } => Some(file), _ => None },
     })
 }

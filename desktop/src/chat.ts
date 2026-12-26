@@ -1,11 +1,14 @@
 // The chat view of an agent's tab: the same session as its console, shown
 // as messages. The backend reads them from the agent's own files; what is
 // written here is typed in the console. When the agent opens a dialog there
-// (a permission, a menu), the bottom of the console shows under the chat,
-// so it is answered in the real thing.
+// (a permission, a question, a menu), its options show as buttons that press
+// the same keys; what can't be read as a list is answered in the console
+// itself, whose end shows under the chat.
 
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
+import { menuIn, type Menu, type Option } from "./agentmenu";
+import { cachedModels, main as mainModels } from "./agentopts";
 import { el } from "./ext";
 import { t } from "./i18n";
 import { markdown, type PreviewHost } from "./preview";
@@ -15,12 +18,14 @@ export type AgentView = "chat" | "terminal";
 
 interface Item { k: "user" | "text" | "thinking" | "tool" | "result" | "note"; id?: string; text: string; input?: Record<string, unknown>; error: boolean }
 interface Cursor { file: string; start: number; end: number }
-interface Page { cursor: Cursor | null; items: Item[]; fresh: boolean; busy: boolean | null }
+interface Page { cursor: Cursor | null; items: Item[]; fresh: boolean; busy: boolean | null; model?: string | null; effort?: string | null }
 
 export interface ChatHost {
   term(id: string): { term: Terminal; box: HTMLElement; toEnd(): void } | undefined;
   /// "working", "waiting", "done", "idle" or null.
   state(id: string): string | null;
+  /// "claude" or "codex".
+  agent(id: string): string | null;
   /// The workspace's folder, for the files a message links to.
   dir(id: string): string;
   links: PreviewHost;
@@ -58,31 +63,22 @@ export function forgetChat(id: string) {
   chats.delete(id);
 }
 
-// ── is there a dialog in the console? ───────────────────────────────────
-
-/// Looks at the end of the console's screen: a list with its cursor on a
-/// numbered option, or the keys a dialog explains at its foot.
-export function dialogIn(term: Terminal): boolean {
-  const b = term.buffer.active;
-  const rows: string[] = [];
-  for (let y = b.baseY + term.rows - 1; y >= b.baseY && rows.length < 24; y--) {
-    const s = b.getLine(y)?.translateToString(true).replace(/[│┃|]/g, " ").trimEnd() ?? "";
-    if (s || rows.length) rows.unshift(s);
-  }
-  if (rows.slice(-4).some((s) => /\besc to (cancel|exit|go back)\b|\benter to (confirm|select|submit|continue)\b/i.test(s))) return true;
-  const at = rows.findIndex((s) => /^\s*[❯›]\s*\d+\.\s/.test(s));
-  if (at < 0) return false;
-  // An empty prompt after it: that was a message, not a menu.
-  const after = rows.slice(at + 1);
-  return rows.some((s, i) => i !== at && /^\s*\d+\.\s/.test(s)) && !after.some((s) => /^\s*[❯›](\s*$|\s+\D)/.test(s));
-}
-
 /// The last row with something on it, to bring it to the bottom.
 function lastRow(term: Terminal): number {
   const b = term.buffer.active;
   for (let y = term.rows - 1; y > 0; y--) if (b.getLine(b.viewportY + y)?.translateToString(true).trim()) return y;
   return 0;
 }
+
+const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+const EFFORTS: [string, string][] = [
+  ["low", t("Low", "Bajo")],
+  ["medium", t("Medium", "Medio")],
+  ["high", t("High", "Alto")],
+  ["xhigh", t("Extra high", "Muy alto")],
+  ["max", t("Max", "Máximo")],
+];
 
 // ── a conversation ──────────────────────────────────────────────────────
 
@@ -107,6 +103,21 @@ class Chat {
   /// The console was opened because the agent waits, not by the user.
   asked = false;
   dialog = false;
+  /// What the console asks, when it can be shown as buttons.
+  menu: Menu | null = null;
+  card = el("div", "ch-ask");
+  box = el("div", "ch-box");
+  opts = el("div", "ch-opts");
+  model: string | null = null;
+  effort: string | null = null;
+  /// Chosen here and not used by the agent in a message yet.
+  chosen: { model?: string; effort?: string } = {};
+  /// A key was sent for this menu: wait until it changes.
+  sent = "";
+  shownAt = 0;
+  /// The console is open because of a dialog, or of a command.
+  forced = false;
+  command = false;
   follow = true;
   tools = new Map<string, HTMLElement>();
   /// Messages sent whose line is not in the file yet.
@@ -134,10 +145,13 @@ class Chat {
     this.peekB.title = t("Show the console under the chat", "Mostrar la consola debajo del chat");
     this.peekB.textContent = "›_";
     this.peekB.onclick = () => this.setPeek(!this.peek);
-    const box = el("div", "ch-box");
-    box.append(this.input, this.peekB, this.sendB);
+    this.box.append(this.input, this.peekB, this.sendB);
+    this.card.hidden = true;
+    this.card.tabIndex = -1;
+    this.card.onkeydown = (e) => this.key(e);
     const foot = el("div", "ch-foot");
-    foot.append(box);
+    foot.append(this.card, this.box, this.opts);
+    this.drawOpts();
     this.root.append(this.scroll, foot);
     this.draw();
   }
@@ -163,10 +177,20 @@ class Chat {
   draw() {
     const tm = host.term(this.id);
     const was = this.dialog;
-    this.dialog = !!tm && dialogIn(tm.term);
-    if (this.dialog !== was) this.setPeek(this.dialog);
+    const found = tm ? menuIn(tm.term) : null;
+    this.dialog = !!found;
+    this.drawMenu(found === "other" ? null : found);
+    // What can't be shown here is answered in the console.
+    const console_ = found === "other";
+    if (console_ !== this.forced) {
+      this.forced = console_;
+      this.setPeek(console_);
+    } else if (was && !this.dialog && this.command) this.setPeek(false);
+    if (was && !this.dialog) this.command = false;
     const working = this.working();
-    const text = this.dialog
+    const text = this.menu
+      ? t("The agent is asking:", "El agente pregunta:")
+      : this.dialog
       ? t("The agent is asking something: answer in the console below", "El agente pregunta algo: responde en la consola de abajo")
       : working
         ? t("Working…", "Trabajando…")
@@ -183,6 +207,7 @@ class Chat {
     (this.sendB as HTMLButtonElement).disabled = this.dialog || (!stop && !this.input.value.trim());
     this.input.placeholder = this.dialog ? t("Answer below first", "Responde abajo primero") : t("Message (⇧⏎ for a new line, / for commands)", "Mensaje (⇧⏎ para otra línea, / para comandos)");
     this.peekB.classList.toggle("on", this.peek);
+    for (const x of this.opts.querySelectorAll<HTMLSelectElement | HTMLButtonElement>("select, .ch-codex")) if (x.disabled !== (working || this.dialog)) x.disabled = working || this.dialog;
     this.place();
   }
 
@@ -202,7 +227,8 @@ class Chat {
     if (shown === this) {
       area().classList.toggle("peek", on);
       host.term(this.id)?.toEnd();
-      this.focus();
+      // Never in the middle of a message: its Enter would answer the dialog.
+      if (!on || !this.input.value) this.focus();
     }
     this.draw();
     this.end();
@@ -210,7 +236,225 @@ class Chat {
 
   focus() {
     if (this.peek) host.term(this.id)?.term.focus();
+    else if (this.menu) this.card.focus();
     else this.input.focus();
+  }
+
+  // ── what the agent asks ──
+
+  drawMenu(m: Menu | null) {
+    const before = this.menu;
+    this.menu = m;
+    if (this.sent && m?.key !== this.sent) this.sent = "";
+    this.card.classList.toggle("sent", !!this.sent);
+    if (before?.key === m?.key) return;
+    const inside = this.root.contains(document.activeElement) || document.activeElement === document.body;
+    this.box.hidden = this.opts.hidden = this.card.hidden = false;
+    if (m) this.box.hidden = this.opts.hidden = true;
+    else this.card.hidden = true;
+    this.card.replaceChildren();
+    if (m) {
+      if (before?.title !== m.title) this.shownAt = Date.now();
+      this.card.append(el("div", "ch-q", m.title));
+      const list = el("div", "ch-choices");
+      for (const o of m.options) {
+        const b = el("button", "ch-choice" + (o.checked ? " on" : ""));
+        const what = el("span", "ch-what");
+        what.append(el("span", "", o.label));
+        if (o.desc) what.append(el("small", "", o.desc));
+        b.append(el("kbd", "", o.checked === null ? String(o.n) : o.checked ? "✓" : ""), what);
+        b.onclick = () => (o.free ? this.write(o, b) : this.choose(o));
+        list.append(b);
+      }
+      const row = el("div", "ch-row");
+      if (m.next) {
+        const n = el("button", "primary", m.next === "Submit" ? t("Submit", "Enviar") : t("Next", "Siguiente"));
+        n.onclick = () => this.next();
+        row.append(n);
+      }
+      const esc = el("button", "", t("Cancel", "Cancelar"));
+      esc.title = "⎋";
+      esc.onclick = () => this.press("\x1b");
+      const term = el("button", "", t("Answer in the console", "Responder en la consola"));
+      term.onclick = () => this.setPeek(!this.peek);
+      row.append(esc, term);
+      this.card.append(list, row);
+    }
+    // With a message half written, its next letters must not answer.
+    if (shown === this && inside && !this.peek && (!m || !this.input.value)) this.focus();
+    this.end();
+  }
+
+  key(e: KeyboardEvent) {
+    if (e.target !== this.card || e.metaKey || e.ctrlKey || e.altKey || !this.menu) return;
+    const o = this.menu.options.find((x) => String(x.n) === e.key);
+    if (!o && e.key !== "Escape") return;
+    e.preventDefault();
+    // It has just appeared: that key was meant for something else.
+    if (Date.now() - this.shownAt < 600) return;
+    if (!o) this.press("\x1b");
+    else (this.card.querySelectorAll(".ch-choice")[this.menu.options.indexOf(o)] as HTMLElement).click();
+  }
+
+  /// The menu on the console right now, if it is still the one shown.
+  same(): Menu | null {
+    const tm = host.term(this.id);
+    const m = tm ? menuIn(tm.term) : null;
+    if (m && m !== "other" && m.key === this.menu?.key && !this.sent) return m;
+    this.draw();
+    return null;
+  }
+
+  /// Press a key in the console, for the menu that is shown.
+  async press(data: string) {
+    const m = this.same();
+    if (!m) return;
+    this.sent = m.key;
+    this.card.classList.add("sent");
+    try {
+      await invoke("input", { id: this.id, data, binary: false });
+    } catch (e) {
+      host.toast(e);
+    }
+    for (let i = 0; i < 12 && this.sent === m.key; i++) {
+      await pause(100);
+      this.draw();
+    }
+    // It didn't take it: let it be tried again.
+    this.sent = "";
+    this.draw();
+  }
+
+  choose(o: Option) {
+    return this.press(String(o.n));
+  }
+
+  async next() {
+    // From a field the arrows don't leave: Enter goes to "Next" first.
+    for (let i = 0; i < 2; i++) {
+      const m = this.same();
+      if (!m) return;
+      const enter = m.at === "next" || m.writing;
+      await this.press(enter ? "\r" : "\x1b[C");
+      if (m.at === "next" || !enter) return;
+    }
+  }
+
+  /// "Type something else": the answer is written here.
+  write(o: Option, b: HTMLElement) {
+    if (o.checked) return this.choose(o);
+    const i = el("input", "ch-free") as HTMLInputElement;
+    i.placeholder = t("Your answer, then ⏎", "Tu respuesta y ⏎");
+    i.onkeydown = async (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        i.replaceWith(b);
+        this.card.focus();
+      }
+      const text = i.value.replace(/\p{Cc}/gu, " ").trim();
+      if (e.key !== "Enter" || !text) return;
+      e.preventDefault();
+      const m = this.same();
+      if (!m) return;
+      i.disabled = true;
+      const put = (data: string) => invoke("input", { id: this.id, data, binary: false });
+      const here = () => {
+        const tm = host.term(this.id);
+        const now = tm ? menuIn(tm.term) : null;
+        // With boxes it is ticked, and the cursor goes there when written.
+        return now && now !== "other" && now.title === m.title && (now.at === o.n || !!now.options[o.n - 1]?.checked);
+      };
+      this.sent = m.key;
+      try {
+        await put(String(o.n));
+        for (let k = 0; k < 15 && !here(); k++) await pause(80);
+        if (!here()) throw t("The console didn't open the field: answer there", "La consola no abrió el campo: responde allí");
+        await put(`\x1b[200~${text}\x1b[201~`);
+        await pause(300);
+        await put("\r");
+        await pause(300);
+      } catch (err) {
+        host.toast(err);
+      }
+      this.sent = "";
+      this.menu = null; // draw it as it is now
+      this.draw();
+      if (this.menu) this.focus();
+    };
+    b.replaceWith(i);
+    i.focus();
+  }
+
+  // ── model and effort ──
+
+  drawOpts() {
+    const agent = host.agent(this.id);
+    const model = this.chosen.model ?? this.model;
+    const effort = this.chosen.effort ?? this.effort;
+    this.opts.replaceChildren();
+    if (agent === "codex") {
+      // Codex only changes them from its own menu.
+      const b = el("button", "ch-codex", [model, effort].filter(Boolean).join(" · ") || t("Model", "Modelo"));
+      b.title = t("Change the model and effort", "Cambiar el modelo y el esfuerzo");
+      b.onclick = () => this.run("/model");
+      this.opts.append(b);
+      return;
+    }
+    const pick = (list: [string, string][], cur: string | null, name: string, more: Set<string>, go: (v: string) => void) => {
+      const s = el("select") as HTMLSelectElement;
+      s.title = name;
+      s.setAttribute("aria-label", name);
+      const all: [string, string][] = cur && !list.some(([v]) => v === cur) ? [[cur, cur], ...list] : list;
+      if (!cur) {
+        const o = new window.Option(name.replace(/ \(.*/, ""), "", true, true);
+        o.disabled = true;
+        s.append(o);
+      }
+      for (const [v, label] of all) {
+        const o = new window.Option(label, v, v === cur, v === cur);
+        if (more.has(v) && v !== cur) o.dataset.more = "";
+        s.append(o);
+      }
+      s.onchange = () => go(s.value);
+      this.opts.append(s);
+    };
+    const models = el("span");
+    this.opts.append(models);
+    cachedModels("claude").then((list) => {
+      if (!models.isConnected) return;
+      const first = new Set(mainModels("claude", list));
+      const sorted = [...list.filter(([v]) => first.has(v)), ...list.filter(([v]) => !first.has(v))];
+      const usual: [string, string][] = [["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
+      this.opts.replaceChildren();
+      pick(sorted.length ? sorted : usual, model, t("Model (also for new sessions, as /model does)", "Modelo (también para sesiones nuevas, como /model)"), new Set(sorted.map(([v]) => v).filter((v) => !first.has(v))), (v) => {
+        this.chosen.model = v;
+        this.run(`/model ${v}`);
+      });
+      pick(EFFORTS, effort, t("Effort (also for new sessions, as /effort does)", "Esfuerzo (también para sesiones nuevas, como /effort)"), new Set(), (v) => {
+        this.chosen.effort = v;
+        this.run(`/effort ${v}`);
+      });
+      this.draw();
+    });
+  }
+
+  /// A command of one of the selects: what it asks shows here.
+  async run(command: string) {
+    const tm = host.term(this.id);
+    if (!tm || menuIn(tm.term) || this.working()) return this.drawOpts();
+    try {
+      await invoke("chat_send", { id: this.id, text: command });
+    } catch (e) {
+      this.chosen = {};
+      this.drawOpts();
+      host.toast(e);
+    }
+    for (let i = 0; i < 6 && !this.dialog; i++) {
+      await pause(200);
+      this.draw();
+    }
+    if (!this.menu) this.input.focus();
   }
 
   end(force = false) {
@@ -223,7 +467,7 @@ class Chat {
     const tm = host.term(this.id);
     // Enter would answer a dialog: look at the console right now.
     if (!text || !tm) return;
-    if (dialogIn(tm.term)) return this.draw();
+    if (menuIn(tm.term)) return this.draw();
     this.input.value = "";
     this.grow();
     const command = text.startsWith("/") && !text.includes("\n");
@@ -237,7 +481,14 @@ class Chat {
     try {
       await invoke("chat_send", { id: this.id, text });
       // A command answers in the console, often with a menu.
-      if (command) this.setPeek(true);
+      if (command) {
+        for (let i = 0; i < 4 && !this.dialog; i++) {
+          await pause(150);
+          this.draw();
+        }
+        this.command = !this.dialog;
+        if (this.command) this.setPeek(true);
+      }
     } catch (e) {
       this.pending.pop()?.e.remove();
       this.input.value = text;
@@ -265,6 +516,17 @@ class Chat {
       }
       this.cursor = p.cursor;
       this.loaded = true;
+      if (p.model && (p.model !== this.model || (p.effort ?? null) !== this.effort)) {
+        this.model = p.model;
+        this.effort = p.effort ?? null;
+        this.chosen = {};
+        this.drawOpts();
+      }
+      // It answered something else than "Set model to…": it was not changed.
+      if ((this.chosen.model || this.chosen.effort) && p.items.some((i) => i.k === "note" && !/^Set /.test(i.text))) {
+        this.chosen = {};
+        this.drawOpts();
+      }
       if (p.busy != null) {
         this.busy = p.busy;
         if (p.busy) this.stopped = false;
@@ -444,9 +706,13 @@ export function chatState(id: string, state: string) {
   if (!c) return;
   if (state === "working") c.stopped = false;
   // Even if its dialog is not one `dialogIn` knows.
-  if (state === "waiting" && !c.peek) {
-    c.asked = true;
-    c.setPeek(true);
+  if (state === "waiting") {
+    setTimeout(() => {
+      c.draw();
+      if (c.dialog || c.peek || host.state(id) !== "waiting") return;
+      c.asked = true;
+      c.setPeek(true);
+    }, 500);
   } else if (state !== "waiting" && c.asked) {
     c.asked = false;
     if (!c.dialog) c.setPeek(false);

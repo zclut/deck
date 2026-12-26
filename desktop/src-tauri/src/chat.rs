@@ -55,9 +55,9 @@ fn agent_of(t: &Tab) -> Option<Agent> {
     }
 }
 
-/// Can this tab be seen as a chat?
-pub fn has_chat(t: &Tab) -> bool {
-    agent_of(t).is_some()
+/// The agent whose conversation this tab can show as a chat.
+pub fn chat_agent(t: &Tab) -> Option<&'static str> {
+    agent_of(t).map(|a| if a == Agent::Claude { "claude" } else { "codex" })
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -93,8 +93,23 @@ pub struct Page {
     items: Vec<Item>,
     /// The items replace what was shown (another conversation).
     fresh: bool,
+    #[serde(flatten)]
+    seen: Seen,
+}
+
+/// What the lines read tell besides messages: the newest of each.
+#[derive(Debug, Default, Serialize)]
+struct Seen {
     /// The last turn started or ended here, when the file says so (codex).
     busy: Option<bool>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl Seen {
+    fn or(self, older: Seen) -> Seen {
+        Seen { busy: self.busy.or(older.busy), model: self.model.or(older.model), effort: self.effort.or(older.effort) }
+    }
 }
 
 // ── finding the file ─────────────────────────────────────────────────────
@@ -277,7 +292,7 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn claude_line(v: &Value, out: &mut Vec<Item>) {
+fn claude_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
     let yes = |k: &str| v[k].as_bool() == Some(true);
     if yes("isSidechain") || yes("isMeta") {
         return;
@@ -285,6 +300,10 @@ fn claude_line(v: &Value, out: &mut Vec<Item>) {
     let human = |o: &Value| o["kind"].as_str().is_none_or(|k| k == "human");
     match v["type"].as_str() {
         Some("assistant") => {
+            if let Some(m) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
+                seen.model = Some(m.into());
+                seen.effort = v["effort"].as_str().map(str::to_string);
+            }
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 let text = |k: &str| b[k].as_str().unwrap_or("").trim().to_string();
                 match b["type"].as_str() {
@@ -328,15 +347,20 @@ fn claude_line(v: &Value, out: &mut Vec<Item>) {
     }
 }
 
-fn codex_line(v: &Value, out: &mut Vec<Item>, busy: &mut Option<bool>) {
+fn codex_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
     let p = &v["payload"];
     let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
     match (v["type"].as_str(), p["type"].as_str()) {
-        (Some("event_msg"), Some("task_started" | "turn_started")) => *busy = Some(true),
-        (Some("event_msg"), Some("task_complete" | "turn_complete")) => *busy = Some(false),
+        (Some("event_msg"), Some("task_started" | "turn_started")) => seen.busy = Some(true),
+        (Some("event_msg"), Some("task_complete" | "turn_complete")) => seen.busy = Some(false),
         (Some("event_msg"), Some("turn_aborted")) => {
-            *busy = Some(false);
+            seen.busy = Some(false);
             out.push(Item::new("note", tr("Interrupted", "Interrumpido")));
+        }
+        (Some("turn_context"), _) => {
+            let get = |k: &str| p[k].as_str().map(str::to_string);
+            seen.model = get("model").or(seen.model.take());
+            seen.effort = get("effort").or(seen.effort.take());
         }
         (Some("compacted"), _) => {
             out.push(Item::new("note", tr("Conversation summarized to free up context", "Conversación resumida para liberar contexto")))
@@ -386,16 +410,16 @@ fn codex_line(v: &Value, out: &mut Vec<Item>, busy: &mut Option<bool>) {
     }
 }
 
-fn parse(agent: Agent, bytes: &[u8]) -> (Vec<Item>, Option<bool>) {
-    let (mut out, mut busy) = (vec![], None);
+fn parse(agent: Agent, bytes: &[u8]) -> (Vec<Item>, Seen) {
+    let (mut out, mut seen) = (vec![], Seen::default());
     for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
         let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
         match agent {
-            Agent::Claude => claude_line(&v, &mut out),
-            Agent::Codex => codex_line(&v, &mut out, &mut busy),
+            Agent::Claude => claude_line(&v, &mut out, &mut seen),
+            Agent::Codex => codex_line(&v, &mut out, &mut seen),
         }
     }
-    (out, busy)
+    (out, seen)
 }
 
 fn bytes(f: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
@@ -409,7 +433,7 @@ fn bytes(f: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<Vec<u8>> 
 fn page_before(agent: Agent, path: &Path, end: u64) -> std::io::Result<Page> {
     let mut f = std::fs::File::open(path)?;
     let (mut start, mut last) = (end, None);
-    let (mut items, mut busy): (Vec<Item>, _) = (vec![], None);
+    let (mut items, mut seen): (Vec<Item>, _) = (vec![], Seen::default());
     // The start of a line whose beginning is in the page before.
     let mut half: Vec<u8> = vec![];
     loop {
@@ -426,16 +450,16 @@ fn page_before(agent: Agent, path: &Path, end: u64) -> std::io::Result<Page> {
         }
         let head = if start == 0 { 0 } else { buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1) };
         if last.is_some() {
-            let (mut new, b) = parse(agent, &buf[head..]);
+            let (mut new, older) = parse(agent, &buf[head..]);
             new.append(&mut items);
             items = new;
-            busy = busy.or(b);
+            seen = seen.or(older);
         }
         half = buf[..head].to_vec();
         if start == 0 || (last.is_some() && (items.len() >= PAGE_ITEMS || end - start >= PAGE_BYTES)) {
             let at = start + head as u64;
             let cursor = Cursor { file: path.into(), start: at, end: last.unwrap_or(0).max(at) };
-            return Ok(Page { cursor: Some(cursor), items, fresh: false, busy });
+            return Ok(Page { cursor: Some(cursor), items, fresh: false, seen });
         }
     }
 }
@@ -445,8 +469,8 @@ fn page_after(agent: Agent, c: &Cursor, len: u64) -> std::io::Result<Page> {
     let mut f = std::fs::File::open(&c.file)?;
     let buf = bytes(&mut f, c.end, len)?;
     let tail = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    let (items, busy) = parse(agent, &buf[..tail]);
-    Ok(Page { cursor: Some(Cursor { end: c.end + tail as u64, ..c.clone() }), items, fresh: false, busy })
+    let (items, seen) = parse(agent, &buf[..tail]);
+    Ok(Page { cursor: Some(Cursor { end: c.end + tail as u64, ..c.clone() }), items, fresh: false, seen })
 }
 
 fn read(agent: Agent, file: &Path, cursor: Option<Cursor>, earlier: bool) -> std::io::Result<Page> {
@@ -457,7 +481,7 @@ fn read(agent: Agent, file: &Path, cursor: Option<Cursor>, earlier: bool) -> std
             if let Some(n) = &mut p.cursor {
                 n.end = c.end;
             }
-            p.busy = None;
+            p.seen = Seen::default();
             Ok(p)
         }
         Some(c) => page_after(agent, &c, len),
@@ -472,7 +496,7 @@ fn read(agent: Agent, file: &Path, cursor: Option<Cursor>, earlier: bool) -> std
 #[tauri::command]
 pub async fn chat_read(b: State<'_, Backend>, id: String, cursor: Option<Cursor>, earlier: bool) -> Res<Page> {
     let Some((agent, file)) = locate(&b, &id)? else {
-        return Ok(Page { cursor: None, items: vec![], fresh: cursor.is_some(), busy: None });
+        return Ok(Page { cursor: None, items: vec![], fresh: cursor.is_some(), seen: Seen::default() });
     };
     tauri::async_runtime::spawn_blocking(move || read(agent, &file, cursor, earlier)).await.map_err(err)?.map_err(err)
 }
@@ -515,20 +539,21 @@ mod tests {
             r#"{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"hidden"}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"hidden"}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"**ok**"}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"assistant","effort":"high","message":{"model":"claude-x","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"\u001b[31mbad\u001b[0m"}]}]}}"#,
             r#"{"type":"user","message":{"content":"<command-message>c</command-message><command-name>/model</command-name><command-args>opus</command-args>"}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"and this"}}"#,
             r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
             "half a li",
         ];
-        let (items, _) = parse(Agent::Claude, lines.join("\n").as_bytes());
+        let (items, seen) = parse(Agent::Claude, lines.join("\n").as_bytes());
         assert_eq!(
             kinds(&items),
             [("user", "hi"), ("text", "**ok**"), ("tool", "Bash"), ("result", "bad"), ("user", "/model opus"), ("user", "and this"), ("note", tr("Interrupted", "Interrumpido"))]
         );
         assert_eq!((items[2].id.as_str(), items[3].id.as_str(), items[3].error), ("t1", "t1", true));
         assert_eq!(items[2].input["command"], "ls");
+        assert_eq!((seen.model.as_deref(), seen.effort.as_deref()), (Some("claude-x"), Some("high")));
     }
 
     #[test]
@@ -542,9 +567,9 @@ mod tests {
             r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"{\"output\":\"a.txt\",\"metadata\":{\"exit_code\":1}}"}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
         ];
-        let (items, busy) = parse(Agent::Codex, lines.join("\n").as_bytes());
+        let (items, seen) = parse(Agent::Codex, lines.join("\n").as_bytes());
         assert_eq!(kinds(&items), [("user", "fix it"), ("tool", "shell"), ("result", "a.txt"), ("text", "done")]);
-        assert_eq!((items[1].input["command"][0].as_str(), items[2].error, busy), (Some("ls"), true, Some(true)));
+        assert_eq!((items[1].input["command"][0].as_str(), items[2].error, seen.busy), (Some("ls"), true, Some(true)));
     }
 
     #[test]
