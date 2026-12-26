@@ -14,6 +14,7 @@ const h = (tag: string, cls = "", text = "") => {
 };
 
 export interface StatusInfo {
+  project: string | null;
   branch: string | null;
   ahead: number;
   behind: number;
@@ -21,11 +22,18 @@ export interface StatusInfo {
   waiting: number;
 }
 
-/// The left side. `onBranch` runs when the branch is clicked.
-export function renderStatus(s: StatusInfo, onBranch: () => void) {
+/// The left side: where the user is. Its project and its branch are buttons.
+export function renderStatus(s: StatusInfo, onProject: () => void, onBranch: () => void) {
   const box = document.getElementById("status-left");
   if (!box) return;
   box.replaceChildren();
+  if (s.project) {
+    const p = h("button", "sb-item");
+    p.append(h("span", "proj", s.project));
+    p.title = t("Active project (show it in the list)", "Proyecto activo (mostrarlo en la lista)");
+    p.onclick = onProject;
+    box.append(p);
+  }
   if (s.branch) {
     const b = h("button", "sb-item");
     const ab = [s.ahead ? `↑${s.ahead}` : "", s.behind ? `↓${s.behind}` : ""].join(" ").trim();

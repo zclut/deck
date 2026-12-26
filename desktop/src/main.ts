@@ -289,6 +289,31 @@ function allWs(): { p: ProjectInfo; f: FolderInfo; w: WsInfo }[] {
 function currentWs(): WsInfo | undefined {
   return allWs().find((x) => x.w.path === activeWs)?.w;
 }
+/// Marks the row of what holds the active workspace: with a bar and, when
+/// `hides` it (folded), as the selected row, telling which one it is.
+function markHere(row: HTMLElement, projects: ProjectInfo[], hides: boolean, folder?: FolderInfo) {
+  const at = allWs().find((x) => x.w.path === activeWs);
+  const here = !!at && projects.includes(at.p) && (!folder || folder === at.f);
+  row.classList.toggle("here", here);
+  row.classList.toggle("sel", here && hides);
+  row.querySelector(".where")?.remove();
+  if (!here || !hides) return;
+  const name = at.w.worktree ? at.w.branch : at.w.name;
+  const e = el("span", "where", row.classList.contains("project-name") || folder ? name : at.p.name);
+  e.title = `${t("You are here", "Estás aquí")}: ${at.p.name} › ${name}`;
+  row.querySelector(".grow")!.after(e);
+}
+
+/// Unfolds what hides the active workspace and brings it into view.
+function revealHere() {
+  const at = allWs().find((x) => x.w.path === activeWs);
+  if (!at) return;
+  for (const k of [groupKey(at.p.group ?? ""), at.p.name, `${at.p.name}\n${at.f.path}`]) collapsed.delete(k);
+  localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+  renderTree();
+  $("tree").querySelector(".row.ws.sel")?.scrollIntoView({ block: "center" });
+}
+
 function findTab(id: string) {
   for (const x of allWs()) {
     const t = x.w.tabs.find((t) => t.id === id);
@@ -447,6 +472,7 @@ function renderTree() {
     const label = el("span", "grow", p.name);
     if (p.color) label.style.color = p.color;
     head.append(label);
+    markHere(head, [p], folded);
     // A project's only folder has no row: its workspaces hang from the
     // project, whose menu takes the folder's entries.
     const only = p.folders.length === 1;
@@ -478,6 +504,7 @@ function renderTree() {
         const shut = !only && collapsed.has(key);
         fr.append(chevron(!shut), el("span", "grow", f.name));
         fr.setAttribute("aria-expanded", String(!shut));
+        if (shut) markHere(fr, [p], true, f);
         fr.onclick = () => fold(key, !shut);
         const nw = el("button", "row-btn", "+");
         nw.title = t("New workspace (branch) in this folder", "Nuevo workspace (rama) en esta carpeta");
@@ -612,6 +639,7 @@ function groupRow(name: string, list: number[], root: HTMLElement): HTMLElement 
   r.dataset.group = name;
   r.setAttribute("aria-expanded", String(!shut));
   r.append(chevron(!shut), el("span", "grow", name));
+  if (shut) markHere(r, list.map((i) => tree.projects[i]), true);
   const tabs = list.flatMap((i) => tree.projects[i].folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs)));
   if (shut) r.append(...busyMark(tabs));
   if (shut) r.append(el("span", "muted", String(list.length)));
@@ -725,6 +753,7 @@ function drawListTitle() {
   }
   const label = $("tree-head").querySelector<HTMLElement>(".grow, .row-edit")!;
   const name = listTitle();
+  markHere(head, shut ? list : [], shut);
   if (label.textContent === name && label.classList.contains("grow")) return;
   const now = el("span", "grow", name);
   now.title = name;
@@ -2886,12 +2915,14 @@ function updateStatus() {
   const running = allWs().flatMap((x) => x.w.tabs.filter((t) => t.status === "running"));
   renderStatus(
     {
+      project: allWs().find((x) => x.w === w)?.p.name ?? null,
       branch: git?.branch ?? w?.branch ?? null,
       ahead: git?.ahead ?? 0,
       behind: git?.behind ?? 0,
       working: running.filter((t) => agentOf(t) === "working").length,
       waiting: running.filter((t) => agentOf(t) === "waiting").length,
     },
+    revealHere,
     () => sideView("changes"),
   );
 }
