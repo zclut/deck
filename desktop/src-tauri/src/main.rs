@@ -12,6 +12,7 @@ mod editor;
 mod chat;
 mod notify;
 mod ports;
+mod typed;
 mod scm_cmds;
 
 use std::collections::HashMap;
@@ -45,6 +46,8 @@ struct Backend {
     sessions: Mutex<HashMap<String, Option<i32>>>,
     agents: Mutex<HashMap<String, AgentState>>,
     talks: Mutex<HashMap<String, chat::Talk>>,
+    /// Agents typed in a console, by tab.
+    typed: Mutex<HashMap<String, typed::Typed>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -195,7 +198,8 @@ fn agent_str(s: AgentState) -> &'static str {
     }
 }
 
-fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<String, AgentState>) -> Value {
+fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<String, AgentState>, typed: &HashMap<String, typed::Typed>) -> Value {
+    let own = typed.get(&t.id).map(|x| x.agent.name());
     let (status, code) = match sessions.get(&t.id) {
         Some(None) => ("running", None),
         Some(Some(c)) => ("exited", Some(*c)),
@@ -204,11 +208,12 @@ fn tab_json(t: &Tab, sessions: &HashMap<String, Option<i32>>, agents: &HashMap<S
     json!({
         "id": t.id,
         "name": t.name,
-        "kind": kind_str(&t.kind),
+        "kind": own.map_or_else(|| kind_str(&t.kind), Into::into),
         "status": status,
         "code": code,
         "agent": agents.get(&t.id).map(|s| agent_str(*s)),
-        "chat": chat::chat_agent(t),
+        "chat": own.or_else(|| chat::chat_agent(t)),
+        "typed": own.is_some(),
         "file": match &t.kind { TabKind::Editor { file } => Some(file), _ => None },
     })
 }
@@ -249,6 +254,7 @@ fn tree(b: State<Backend>) -> Res<Value> {
     }
     let sessions = b.sessions.lock().unwrap().clone();
     let agents = b.agents.lock().unwrap().clone();
+    let typed = b.typed.lock().unwrap().clone();
     let (cfg, _) = config::load(&b.config_dir);
     let templates: Vec<Value> = config::templates(&cfg, config::detected_templates())
         .iter()
@@ -273,7 +279,7 @@ fn tree(b: State<Backend>) -> Res<Value> {
                         "worktree": matches!(w.kind, WorkspaceKind::Worktree { .. }),
                         "missing": !state::expand_home(&w.path).is_dir(),
                         "activeTab": w.active_tab,
-                        "tabs": w.tabs.iter().map(|t| tab_json(t, &sessions, &agents)).collect::<Vec<_>>(),
+                        "tabs": w.tabs.iter().map(|t| tab_json(t, &sessions, &agents, &typed)).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             })
@@ -824,6 +830,7 @@ fn main() {
         sessions: Mutex::new(HashMap::new()),
         agents: Mutex::new(HashMap::new()),
         talks: Mutex::new(HashMap::new()),
+        typed: Default::default(),
     };
     tauri::Builder::default()
         .manage(backend)
@@ -835,6 +842,7 @@ fn main() {
             }
             automation::start(app.handle().clone());
             notify::start(app.handle());
+            typed::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

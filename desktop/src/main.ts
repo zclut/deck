@@ -66,6 +66,8 @@ interface TabInfo {
   agent: AgentState | null;
   /// The agent whose conversation can be shown as a chat ("claude", "codex").
   chat?: string | null;
+  /// That agent was typed in a console: it is only there while it runs.
+  typed?: boolean;
 }
 interface WsInfo {
   name: string;
@@ -717,10 +719,12 @@ function consoles(w: WsInfo, running: TabInfo[]): HTMLElement {
 
 let titles: Record<string, string> = {};
 
+/// Only named after its agent ("claude", "claude·2").
+const agentName = (x: TabInfo) => !!x.chat && new RegExp(`^${x.chat}([ ·]\\d+)?$`, "i").test(x.name);
+
 /// A tab's name: its conversation's, unless it has one of its own (a bot).
 function tabTitle(x: TabInfo): string {
-  const plain = !!x.chat && new RegExp(`^${x.chat}( \\d+)?$`, "i").test(x.name);
-  return (plain && titles[x.id]) || x.name;
+  return ((x.typed || agentName(x)) && titles[x.id]) || x.name;
 }
 
 async function loadTitles() {
@@ -2793,7 +2797,7 @@ listen<{ id: string; state: AgentState }>("agent", (e) => {
     const looking = lookingAt(at.t.id);
     const agent = at.t.chat === "codex" ? "Codex" : at.t.chat === "claude" ? "Claude" : at.t.name;
     const title = tabTitle(at.t);
-    agentNews(at.t.id, agentOf(at.t), e.payload.state, looking, { agent, title: title === at.t.name && at.t.chat ? (/^(claude|codex)( \d+)?$/i.test(title) ? "" : title) : title, place: `${at.p.name} · ${at.w.branch || at.w.name}` });
+    agentNews(at.t.id, agentOf(at.t), e.payload.state, looking, { agent, title: title === at.t.name && agentName(at.t) ? "" : title, place: `${at.p.name} · ${at.w.branch || at.w.name}` });
   }
   if (e.payload.state === "done") setTimeout(loadTitles, 800);
   if (e.payload.state !== "done" || (at && agentOf(at.t) !== "done")) seen.delete(e.payload.id);
@@ -2802,6 +2806,14 @@ listen<{ id: string; state: AgentState }>("agent", (e) => {
   renderTree();
   renderTabs();
   updateStatus();
+});
+// One typed in a console was left: the console is a shell again.
+listen<{ id: string }>("agent-gone", (e) => {
+  agents.delete(e.payload.id);
+  seen.delete(e.payload.id);
+  delete titles[e.payload.id];
+  forgetChat(e.payload.id);
+  reload().then(() => loadTitles());
 });
 listen<string>("daemon-error", (e) => toast(e.payload));
 listen("gone", () => {

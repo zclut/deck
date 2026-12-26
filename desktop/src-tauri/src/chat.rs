@@ -27,7 +27,7 @@ const STEP: u64 = 1024 * 1024;
 const MAX_TOOL: usize = 6000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Agent {
+pub enum Agent {
     Claude,
     Codex,
 }
@@ -56,8 +56,14 @@ fn agent_of(t: &Tab) -> Option<Agent> {
 }
 
 /// The agent whose conversation this tab can show as a chat.
+impl Agent {
+    pub fn name(self) -> &'static str {
+        if self == Agent::Claude { "claude" } else { "codex" }
+    }
+}
+
 pub fn chat_agent(t: &Tab) -> Option<&'static str> {
-    agent_of(t).map(|a| if a == Agent::Claude { "claude" } else { "codex" })
+    agent_of(t).map(Agent::name)
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -141,7 +147,7 @@ fn plain(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn claude_file(root: &Path, session: &str) -> Option<PathBuf> {
+pub fn claude_file(root: &Path, session: &str) -> Option<PathBuf> {
     let name = format!("{session}.jsonl");
     std::fs::read_dir(root.join("projects")).ok()?.filter_map(Result::ok).map(|d| d.path().join(&name)).find(|p| p.is_file())
 }
@@ -160,7 +166,7 @@ fn codex_files(root: &Path, days: usize) -> Vec<PathBuf> {
 
 /// The conversation codex began in `cwd` after `since` (it only tells its
 /// id when a turn ends).
-fn codex_since(root: &Path, cwd: &Path, since: SystemTime) -> Option<PathBuf> {
+pub fn codex_since(root: &Path, cwd: &Path, since: SystemTime) -> Option<PathBuf> {
     let since = since - Duration::from_secs(2);
     codex_files(root, 2).into_iter().find(|p| {
         let born = std::fs::metadata(p).and_then(|m| m.created().or_else(|_| m.modified()));
@@ -176,13 +182,24 @@ fn codex_since(root: &Path, cwd: &Path, since: SystemTime) -> Option<PathBuf> {
     })
 }
 
-fn root(var: &str, dir: &str) -> PathBuf {
+pub fn root(var: &str, dir: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(dir))
 }
 
+/// Is codex in the middle of a turn, by the end of its conversation?
+pub fn codex_busy(file: &Path) -> Option<bool> {
+    read(Agent::Codex, file, None, false).ok()?.seen.busy
+}
+
 fn locate(b: &Backend, id: &str) -> Res<Option<(Agent, PathBuf)>> {
+    // Typed in a console: it is known where its files are.
+    if let Some(t) = b.typed.lock().unwrap().get(id) {
+        let session = t.session.as_ref().filter(|s| plain(s));
+        let file = t.file.clone().or_else(|| session.and_then(|s| cached(s, || claude_file(&t.root, s))));
+        return Ok(file.map(|f| (t.agent, f)));
+    }
     let (projects, _) = b.load()?;
     let Some((w, t)) = projects
         .iter()
@@ -633,7 +650,8 @@ fn title_of(agent: Agent, file: &Path) -> Option<String> {
 pub async fn chat_titles(b: State<'_, Backend>) -> Res<HashMap<String, String>> {
     let (projects, _) = b.load()?;
     let tabs = projects.iter().flat_map(|p| &p.folders).flat_map(|f| &f.workspaces).flat_map(|w| &w.tabs);
-    let ids: Vec<String> = tabs.filter(|t| agent_of(t).is_some()).map(|t| t.id.clone()).collect();
+    let typed = b.typed.lock().unwrap().clone();
+    let ids: Vec<String> = tabs.filter(|t| agent_of(t).is_some() || typed.contains_key(&t.id)).map(|t| t.id.clone()).collect();
     let mut files = vec![];
     for id in ids {
         if let Some((agent, file)) = locate(&b, &id)? {
@@ -665,6 +683,10 @@ fn typed(text: &str) -> String {
 #[tauri::command]
 pub async fn chat_send(b: State<'_, Backend>, id: String, text: String) -> Res<()> {
     if !b.sessions.lock().unwrap().get(&id).is_some_and(Option::is_none) {
+        return Err(tr("the agent isn't running", "el agente no está en marcha").into());
+    }
+    // Out of it, the message would run in the shell under it.
+    if b.typed.lock().unwrap().contains_key(&id) && !crate::typed::alive(&b, &id) {
         return Err(tr("the agent isn't running", "el agente no está en marcha").into());
     }
     let data = typed(&text);

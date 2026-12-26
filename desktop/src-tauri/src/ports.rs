@@ -23,7 +23,7 @@ pub struct Port {
     program: String,
 }
 
-fn lsof(args: &[&str]) -> String {
+pub fn lsof(args: &[&str]) -> String {
     let bin = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
     // It fails when some process is gone, with the rest well listed.
     Command::new(bin).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()

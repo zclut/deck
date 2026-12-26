@@ -201,6 +201,7 @@ mod tests {
             sessions: Default::default(),
             agents: Default::default(),
             talks: Default::default(),
+            typed: Default::default(),
         };
         b.save(&projects, 0).unwrap();
 

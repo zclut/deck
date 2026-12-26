@@ -89,7 +89,7 @@ class Card {
     this.note.hidden = true;
     if (!talk) return;
     host.attach(this.id);
-    this.chat ??= chatParts(this.id);
+    this.chat = chatParts(this.id);
     // Its chat takes them back when it is shown.
     if (this.chat.card.parentElement !== this.answer) this.answer.replaceChildren(this.chat.card, this.chat.box);
     this.chat.draw();
