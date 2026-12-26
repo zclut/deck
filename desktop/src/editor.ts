@@ -9,6 +9,44 @@ interface Syntax {
   ext: string;
   lang: string;
 }
+interface Theme {
+  id: string;
+  name: string;
+  colors: Record<string, string>;
+}
+let themes: { ours: Theme[]; vim: string[] } = { ours: [], vim: [] };
+
+export async function loadThemes() {
+  themes = await invoke<typeof themes>("themes").catch(() => themes) ?? themes;
+}
+const theme = () => themes.ours.find((x) => x.id === getSetting("vimTheme"));
+/// The background of vim's theme, when it is one of deck's.
+export const vimBackground = () => theme()?.colors.bg ?? null;
+
+/// A few lines of code in the colors of a theme.
+function sample(c: Record<string, string>): HTMLElement {
+  const pre = el("pre", "th-sample");
+  pre.style.background = c.bg;
+  pre.style.color = c.fg;
+  const lines: [string, string][][] = [
+    [["comment", "// Total of the cart"]],
+    [["kw", "import"], ["fg", " { "], ["var", "Cart"], ["fg", " } "], ["kw", "from"], ["str", ' "./cart"'], ["fg", ";"]],
+    [["kw", "export function"], ["fn", " total"], ["fg", "("], ["var", "cart"], ["fg", ": "], ["type", "Cart"], ["fg", ") {"]],
+    [["kw", "  return"], ["var", " cart"], ["fg", ".lines."], ["fn", "length"], ["op", " * "], ["num", "21"], ["fg", ";"]],
+    [["fg", "}"]],
+  ];
+  lines.forEach((l, i) => {
+    const n = el("span", "", `${i + 1}  `);
+    n.style.color = c.nr;
+    pre.append(n, ...l.map(([k, s]) => {
+      const e = el("span", "", s);
+      e.style.color = c[k];
+      return e;
+    }), "\n");
+  });
+  return pre;
+}
+
 const list = () => getSetting<Syntax[]>("syntax") ?? [];
 const clean = (s: string) => s.trim().replace(/^[*.]+/, "").toLowerCase();
 
@@ -106,8 +144,55 @@ export function initEditor(toast: (e: unknown) => void) {
       foot.append(el("span", "muted grow", t("For a language vim doesn't know. vim runs that file: only add ones you trust.", "Para un lenguaje que vim no conoce. vim ejecuta ese fichero: añade solo los que sean de fiar.")), file);
       drawRows();
       load();
+
+      // ── theme and icons ──
+      const pick = el("select") as HTMLSelectElement;
+      const look = el("div");
+      const drawLook = () => {
+        const c = theme()?.colors;
+        look.replaceChildren(...(c ? [sample(c)] : []));
+      };
+      const fill = () => {
+        const opt = (v: string, n: string) => {
+          const o = el("option", "", n) as HTMLOptionElement;
+          o.value = v;
+          return o;
+        };
+        pick.replaceChildren(
+          opt("", t("Your vim's own", "El de tu vim")),
+          ...themes.ours.map((x) => opt(x.id, x.name)),
+          ...themes.vim.map((x) => opt(x, `vim: ${x}`)),
+        );
+        pick.value = getSetting<string>("vimTheme") ?? "";
+        drawLook();
+      };
+      pick.onchange = () => {
+        setSetting("vimTheme", pick.value || undefined).catch(toast);
+        drawLook();
+      };
+      fill();
+      if (!themes.ours.length) loadThemes().then(fill);
+      const icons = el("div", "sw-list");
+      const ic = el("button", "sw-row");
+      ic.setAttribute("role", "switch");
+      const it = el("span", "grow");
+      it.append(el("span", "", t("Symbols icons", "Iconos Symbols")), el("small", "", t("By Miguel Solorio, as in VS Code. Off: simple letters.", "De Miguel Solorio, como en VS Code. Apagado: letras sencillas.")));
+      ic.append(it, el("i", "sw"));
+      const drawIc = () => ic.setAttribute("aria-checked", String(getSetting("fileIcons") !== "simple"));
+      ic.onclick = () => {
+        setSetting("fileIcons", getSetting("fileIcons") === "simple" ? undefined : "simple").catch(toast);
+        drawIc();
+      };
+      drawIc();
+      icons.append(ic);
+
       host.replaceChildren(
         box,
+        el("h3", "syn-title", t("Theme in vim", "Tema en vim")),
+        pick, look,
+        el("p", "muted", t("It also changes the files already open, if they were opened with this version.", "También cambia los ficheros ya abiertos, si se abrieron con esta versión.")),
+        el("h3", "syn-title", t("File icons", "Iconos de ficheros")),
+        icons,
         el("h3", "syn-title", t("Syntax colors in vim", "Colores de sintaxis en vim")),
         el("p", "muted", t(
           "Deck adds Svelte, MDX, Prisma, Elixir and WGSL to the ones vim has. For other files, choose which language they are colored as. It applies to files opened from now on.",

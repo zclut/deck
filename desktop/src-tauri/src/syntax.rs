@@ -42,6 +42,17 @@ pub fn syntax_list(b: State<Backend>) -> Vec<String> {
     all.into_iter().collect()
 }
 
+/// deck's themes with their colors, and the names of the ones vim brings.
+#[tauri::command]
+pub fn themes() -> Res<serde_json::Value> {
+    let ours: serde_json::Value = serde_json::from_str(vimrc::THEMES).map_err(err)?;
+    let mut own = BTreeSet::new();
+    for v in std::fs::read_dir("/usr/share/vim").into_iter().flatten().filter_map(Result::ok) {
+        own.extend(names(&v.path().join("colors")));
+    }
+    Ok(serde_json::json!({ "ours": ours, "vim": own }))
+}
+
 /// Copy a syntax file to deck's folder. The language it is for, by its name.
 fn add(dir: &Path, file: &Path) -> Res<String> {
     let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or_default().to_string();

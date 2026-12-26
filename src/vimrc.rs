@@ -65,14 +65,33 @@ pub fn for_editor(editor: &str, config_dir: &Path, home: Option<&Path>) -> Resul
 /// `autosave` (there: on), `filetypes` and the user's own `syntax/`.
 pub const ADDED: &str = "vim";
 
-const SCRIPTS: [(&str, &str); 6] = [
+const SCRIPTS: [(&str, &str); 9] = [
+    ("more/paint.vim", include_str!("vim/paint.vim")),
     ("deck.vim", include_str!("vim/deck.vim")),
+    ("more/syntax/typescript.vim", include_str!("vim/typescript.vim")),
+    ("more/syntax/typescriptreact.vim", include_str!("vim/typescript.vim")),
     ("more/syntax/svelte.vim", include_str!("vim/svelte.vim")),
     ("more/syntax/mdx.vim", include_str!("vim/mdx.vim")),
     ("more/syntax/prisma.vim", include_str!("vim/prisma.vim")),
     ("more/syntax/wgsl.vim", include_str!("vim/wgsl.vim")),
     ("more/syntax/elixir.vim", include_str!("vim/elixir.vim")),
 ];
+
+/// deck's themes: `[{id, name, colors: {bg, fg, …}}]`. One Dark Pro's
+/// colors are Binaryify's (MIT).
+pub const THEMES: &str = include_str!("vim/themes.json");
+
+/// Each theme as a colorscheme: file name and contents.
+fn theme_files() -> Vec<(String, String)> {
+    let themes: Vec<serde_json::Value> = serde_json::from_str(THEMES).expect("themes.json");
+    let file = |t: &serde_json::Value| {
+        let id = t["id"].as_str().expect("id");
+        // A JSON object of strings is a dictionary in vim too.
+        let text = format!("let g:deck_palette = {}\nruntime paint.vim\nlet g:colors_name = '{id}'\n", t["colors"]);
+        (format!("more/colors/{id}.vim"), text)
+    };
+    themes.iter().map(file).collect()
+}
 
 /// Runs vim (or neovim)?
 fn is_vim_like(command: &str) -> bool {
@@ -97,9 +116,10 @@ pub fn with_added(launch: &Launch, config_dir: &Path) -> Result<Launch> {
         },
         _ => return Ok(launch.clone()),
     };
-    for (name, text) in SCRIPTS {
+    let scripts = SCRIPTS.iter().map(|(n, t)| (n.to_string(), t.to_string()));
+    for (name, text) in scripts.chain(theme_files()) {
         let path = dir.join(name);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        if std::fs::read_to_string(&path).ok().as_ref() != Some(&text) {
             std::fs::create_dir_all(path.parent().expect("in dir"))?;
             std::fs::write(&path, text)?;
         }
@@ -112,9 +132,9 @@ pub fn is_language(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// What the open vims read: does it save by itself, and the language of
-/// each file ending (or whole name).
-pub fn write_options(config_dir: &Path, autosave: bool, types: &[(String, String)]) -> Result<()> {
+/// What the open vims read: does it save by itself, its colorscheme (None:
+/// the user's own), and the language of each file ending (or whole name).
+pub fn write_options(config_dir: &Path, autosave: bool, theme: Option<&str>, types: &[(String, String)]) -> Result<()> {
     let dir = config_dir.join(ADDED);
     let put = |name: &str, text: Option<String>| -> Result<()> {
         let path = dir.join(name);
@@ -131,6 +151,7 @@ pub fn write_options(config_dir: &Path, autosave: bool, types: &[(String, String
         Ok(())
     };
     put("autosave", autosave.then(String::new))?;
+    put("theme", theme.filter(|t| is_language(t)).map(|t| format!("{t}\n")))?;
     let lines: String = types
         .iter()
         .map(|(e, l)| (e.trim().trim_start_matches(['*', '.']).to_lowercase(), l))
@@ -177,7 +198,7 @@ mod tests {
         let home = TempDir::new();
         let rc = for_editor("vim", &cfg, Some(&home.0)).unwrap().unwrap();
         std::fs::write(cfg.join("vim/syntax/mine.vim"), "syntax keyword mineWord hello\nlet b:current_syntax = 'mine'\n").unwrap();
-        write_options(&cfg, false, &[(".foo".into(), "python".into()), ("*.bar".into(), "mine".into()), ("Buildfile".into(), "make".into()), ("x".into(), "a b".into())]).unwrap();
+        write_options(&cfg, false, None, &[(".foo".into(), "python".into()), ("*.bar".into(), "mine".into()), ("Buildfile".into(), "make".into()), ("x".into(), "a b".into())]).unwrap();
         let look = |name: &str, text: &str, at: (u32, u32)| {
             let f = home.0.join(name);
             std::fs::write(&f, text).unwrap();
@@ -196,6 +217,41 @@ mod tests {
         assert_eq!(look("a.ex", "defmodule A.B do\nend\n", (1, 1)), "elixir elixir elixirDefine");
         assert_eq!(look("a.wgsl", "fn main() {}\n", (1, 1)), "wgsl wgsl wgslKeyword");
         assert_eq!(look("a.rs", "fn main() {}\n", (1, 1)), "rust rust rustKeyword", "vim's own as always");
+        // Vim's own rules take minutes on this one.
+        let ts = "export function t() {\n  const net = cart.lines.reduce((sum, l) => sum + l.price * l.qty, 0);\n  if (net === 0) {\n    return 1;\n  }\n}\n";
+        let start = std::time::Instant::now();
+        assert_eq!(look("a.ts", ts, (2, 42)), "typescript typescript typescriptArrowFunc");
+        assert_eq!(look("a.tsx", ts, (4, 5)), "typescriptreact typescriptreact typescriptStatementKeyword");
+        assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn themes_in_a_real_vim() {
+        if !Path::new("/usr/bin/vim").exists() || !cfg!(target_os = "macos") {
+            return;
+        }
+        let (cfg, home) = (TempDir::new(), TempDir::new());
+        let rc = for_editor("vim", &cfg.0, Some(&home.0)).unwrap().unwrap();
+        let (f, o) = (home.0.join("a.rs"), home.0.join("o"));
+        std::fs::write(&f, "fn main() {}\n").unwrap();
+        let look = |theme: Option<&str>| {
+            write_options(&cfg.0, false, theme, &[]).unwrap();
+            let _ = std::fs::remove_file(&o);
+            let ask = |g: &str, w: &str| format!("synIDattr(synIDtrans(hlID('{g}')), '{w}', 'gui')");
+            let cmd = format!(
+                "doautocmd VimEnter | call writefile([get(g:, 'colors_name', '-') . ' ' . &tgc . ' ' . {} . ' ' . {} . ' ' . {}], '{}')",
+                ask("Normal", "bg"), ask("rustKeyword", "fg"), ask("rustFuncName", "fg"), o.display()
+            );
+            run_vim(&cfg.0, &rc, &f, &cmd);
+            std::fs::read_to_string(&o).unwrap_or_default().trim().to_string()
+        };
+        assert_eq!(look(Some("one-dark-pro-darker")), "one-dark-pro-darker 1 #23272e #c678dd #61afef");
+        for (name, _) in theme_files() {
+            let id = name.trim_start_matches("more/colors/").trim_end_matches(".vim").to_string();
+            assert!(look(Some(&id)).starts_with(&format!("{id} 1 #")), "{id}");
+        }
+        assert!(look(Some("habamax")).starts_with("habamax 1 "), "vim's own too");
+        assert!(look(None).starts_with("- 0 "), "nothing chosen: as always");
     }
 
     #[test]
@@ -207,9 +263,9 @@ mod tests {
         assert!(!cfg.0.join(ADDED).exists());
         let Launch::ShellCommand { line, .. } = with_added(&sh("nvim -p 'a b'"), &cfg.0).unwrap() else { panic!() };
         assert!(line.starts_with("nvim --cmd ") && line.ends_with(" -p 'a b'"), "{line}");
-        write_options(&cfg.0, true, &[]).unwrap();
+        write_options(&cfg.0, true, None, &[]).unwrap();
         assert!(cfg.0.join("vim/autosave").exists());
-        write_options(&cfg.0, false, &[]).unwrap();
+        write_options(&cfg.0, false, None, &[]).unwrap();
         assert!(!cfg.0.join("vim/autosave").exists() && !cfg.0.join("vim/filetypes").exists());
     }
 }

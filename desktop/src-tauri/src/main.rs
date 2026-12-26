@@ -864,7 +864,7 @@ fn main() {
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
             editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model, chat::chat_titles, ports::ports_list,
-            images::image_save, syntax::syntax_list, syntax::syntax_add,
+            images::image_save, syntax::syntax_list, syntax::syntax_add, syntax::themes,
             notify::notify_show, notify::notify_status, notify::notify_settings,
             chat::chat_send,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,

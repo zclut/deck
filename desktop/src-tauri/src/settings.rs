@@ -79,7 +79,7 @@ fn for_vim(dir: &Path, settings: &Value) -> Result<(), String> {
         .flatten()
         .filter_map(|x| Some((x["ext"].as_str()?.to_string(), x["lang"].as_str()?.to_string())))
         .collect();
-    deck::vimrc::write_options(dir, settings["autosave"] == true, &types).map_err(|e| format!("{e:#}"))
+    deck::vimrc::write_options(dir, settings["autosave"] == true, settings["vimTheme"].as_str(), &types).map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]

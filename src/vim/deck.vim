@@ -84,5 +84,37 @@ augroup deck_filetypes
   autocmd BufNewFile,BufRead .env,.env.* setfiletype sh
 augroup END
 
+" ── theme ──
+" The file `theme`: a colorscheme's name. Without it, your own colors.
+function! s:Theme(...) abort
+  let f = s:dir . '/theme'
+  let name = filereadable(f) ? get(readfile(f, '', 1), 0, '') : ''
+  if name !~# '^[A-Za-z0-9_-]*$' || name ==# get(s:, 'theme', '')
+    return
+  endif
+  if !exists('s:before')
+    let s:before = [get(g:, 'colors_name', 'default'), &termguicolors, &background]
+  endif
+  let s:theme = name
+  if name ==# ''
+    let &termguicolors = s:before[1]
+    let &background = s:before[2]
+    execute 'silent! colorscheme ' . s:before[0]
+    if s:before[0] ==# 'default'
+      highlight LineNr ctermfg=8
+    endif
+  else
+    let &termguicolors = 1
+    execute 'silent! colorscheme ' . name
+  endif
+  redraw!
+endfunction
+
+augroup deck_theme
+  autocmd!
+  " After your config, then looked at again: it changes with vim open.
+  autocmd VimEnter * call s:Theme() | call timer_start(1500, function('s:Theme'), {'repeat': -1})
+augroup END
+
 let &cpo = s:cpo
 unlet s:cpo

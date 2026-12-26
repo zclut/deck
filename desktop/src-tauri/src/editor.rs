@@ -264,7 +264,7 @@ mod tests {
         wait("typed", &dirty);
         std::thread::sleep(Duration::from_millis(1600));
         assert_eq!(text(), "C A one\n", "off: only when asked");
-        deck::vimrc::write_options(&cfg, true, &[]).unwrap();
+        deck::vimrc::write_options(&cfg, true, None, &[]).unwrap();
         kind("E ");
         wait("saved while typing", &|| text() == "D E C A one\n" && !dirty());
         // Something else wrote the file: never over it.
