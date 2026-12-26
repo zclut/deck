@@ -38,7 +38,12 @@
 @keyframes ch-pulse { from { opacity: .25; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .ch-status.work::before { animation: none; } }
 .ch-foot { flex: none; padding: 6px 20px 16px; }
-.ch-box { display: flex; align-items: flex-end; gap: 6px; padding: 7px 7px 7px 14px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 14px; }
+.ch-pics { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }
+.ch-pics[hidden] { display: none; }
+.ch-box .ch-pic { position: relative; width: 52px; height: 52px; padding: 0; overflow: hidden; border: 1px solid var(--line-2); border-radius: 9px; }
+.ch-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ch-pic span { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; font-size: 13px; line-height: 15px; text-align: center; color: #fff; background: rgb(0 0 0 / .65); border-radius: 50%; }
+.ch-box { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 7px 7px 7px 14px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 14px; }
 .ch-box:focus-within { border-color: var(--accent); }
 textarea.ch-input { flex: 1; min-width: 0; padding: 5px 0; border: 0; background: none; resize: none; outline: none; color: var(--text); font: inherit; line-height: 1.45; max-height: 220px; }
 .ch-box button { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 9px; }

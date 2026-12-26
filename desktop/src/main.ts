@@ -22,6 +22,7 @@ import { ICON_NAMES, PROJECT_COLORS, projectIcon } from "./projecticon";
 import { installDropdowns } from "./dropdown";
 import { syncLang, t, translateStatic } from "./i18n";
 import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
+import { keepImage, pastedImages } from "./images";
 import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
 import "./chat.css";
 import { drawInbox, initInbox, renderInbox, type InboxAgent } from "./inbox";
@@ -153,6 +154,11 @@ class Term {
     this.term.loadAddon(this.fit);
     this.term.registerLinkProvider(urlLinks(this.term, openUrl));
     this.term.onData((data) => send(this.id, data, false));
+    // Before xterm, which would paste an empty text.
+    this.box.addEventListener("paste", (e) => {
+      const files = pastedImages(e);
+      if (files.length) this.pasteImages(files);
+    }, true);
     this.term.onBinary((data) => send(this.id, data, true));
     this.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
@@ -168,6 +174,18 @@ class Term {
       if (e.metaKey && !["c", "v", "a"].includes(e.key.toLowerCase())) return false;
       return true;
     });
+  }
+
+  /// Each image goes as a paste of its path, which agents turn into it.
+  private async pasteImages(files: File[]) {
+    try {
+      for (const f of files) {
+        this.term.paste((await keepImage(f)).path);
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    } catch (e) {
+      toast(e);
+    }
   }
 
   mount(parent: HTMLElement) {

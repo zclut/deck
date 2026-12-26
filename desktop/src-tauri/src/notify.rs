@@ -15,6 +15,38 @@ use crate::Res;
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsInMirrorSet(display: u32) -> u32;
+}
+
+/// While the screen is mirrored macOS keeps notifications quiet: they go to
+/// the Notification Center with no banner and no sound.
+fn mirrored() -> bool {
+    // SAFETY: both only read the state of the displays.
+    unsafe { CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0 }
+}
+
+/// So it is not missed then: a sound of our own, and the Dock's icon jumps.
+fn insist(sound: bool) {
+    let Some(app) = APP.get() else { return };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = handle.get_webview_window("main") {
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        }
+        if sound {
+            unsafe {
+                let s: Option<Retained<AnyObject>> = msg_send![class!(NSSound), soundNamed: &*NSString::from_str("Glass")];
+                if let Some(s) = s {
+                    let _: Bool = msg_send![&s, play];
+                }
+            }
+        }
+    });
+}
+
 // UNAuthorizationOptions and UNNotificationPresentationOptions.
 const ASK: usize = 1 << 1 | 1 << 2; // sound, alert
 const SHOW: usize = 1 << 1 | 1 << 3 | 1 << 4; // sound, list, banner
@@ -74,7 +106,7 @@ pub fn start(app: &AppHandle) {
     std::mem::forget(delegate);
 }
 
-/// "allowed", "denied", "unknown" (not asked yet) or "unavailable".
+/// "allowed", "mirrored" (allowed, but quiet for now), "denied", "unknown" (not asked yet) or "unavailable".
 #[tauri::command]
 pub async fn notify_status() -> &'static str {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -92,6 +124,7 @@ pub async fn notify_status() -> &'static str {
     match tauri::async_runtime::spawn_blocking(wait).await.ok().flatten() {
         Some(0) => "unknown",
         Some(1) => "denied",
+        Some(_) if mirrored() => "mirrored",
         Some(_) => "allowed",
         None => "unavailable",
     }
@@ -120,6 +153,9 @@ pub fn notify_show(id: String, title: String, body: String, sound: bool) -> Res<
     let show = RcBlock::new(move |ok: Bool, _error: *mut AnyObject| {
         if !ok.as_bool() {
             return;
+        }
+        if mirrored() {
+            insist(sound);
         }
         let Some(center) = self::center() else { return };
         let request = request(&id, &title, &body, sound);

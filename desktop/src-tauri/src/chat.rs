@@ -251,16 +251,36 @@ fn clip_input(v: &Value) -> Value {
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Array(a) => a
-            .iter()
-            .filter_map(|b| match b["type"].as_str() {
+        Value::Array(a) => {
+            // Claude also marks where each one goes in the text.
+            let marked = a.iter().any(|b| b["type"] == "image");
+            let part = |b: &Value| match b["type"].as_str() {
                 Some("image" | "input_image") => Some(tr("[image]", "[imagen]").to_string()),
+                _ if marked => b["text"].as_str().map(without_marks).filter(|t| !t.is_empty()),
                 _ => b["text"].as_str().map(str::to_string),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+            };
+            a.iter().filter_map(part).collect::<Vec<_>>().join("\n")
+        }
         _ => String::new(),
     }
+}
+
+/// Without claude's "[Image #1]".
+fn without_marks(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((a, b)) = rest.split_once("[Image #") {
+        out.push_str(a);
+        match b.split_once(']') {
+            Some((n, r)) if n.bytes().all(|c| c.is_ascii_digit()) => rest = r.strip_prefix(' ').unwrap_or(r),
+            _ => {
+                out.push_str("[Image #");
+                rest = b;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().into()
 }
 
 /// The inside of `<tag>…</tag>` in `s`.
@@ -679,9 +699,9 @@ fn typed(text: &str) -> String {
     if text.starts_with('/') && !text.contains('\n') { text } else { format!("\x1b[200~{text}\x1b[201~") }
 }
 
-/// Send a message to the agent in tab `id`.
+/// Send a message to the agent in tab `id`, with the images in these files.
 #[tauri::command]
-pub async fn chat_send(b: State<'_, Backend>, id: String, text: String) -> Res<()> {
+pub async fn chat_send(b: State<'_, Backend>, id: String, text: String, images: Option<Vec<String>>) -> Res<()> {
     if !b.sessions.lock().unwrap().get(&id).is_some_and(Option::is_none) {
         return Err(tr("the agent isn't running", "el agente no está en marcha").into());
     }
@@ -689,7 +709,12 @@ pub async fn chat_send(b: State<'_, Backend>, id: String, text: String) -> Res<(
     if b.typed.lock().unwrap().contains_key(&id) && !crate::typed::alive(&b, &id) {
         return Err(tr("the agent isn't running", "el agente no está en marcha").into());
     }
-    let data = typed(&text);
+    // Each path in a paste of its own is an image for them.
+    for path in images.unwrap_or_default() {
+        b.send(&Request::Input { id: id.clone(), data: format!("\x1b[200~{path}\x1b[201~").into_bytes() })?;
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(400))).await;
+    }
+    let data = if text.trim().is_empty() { String::new() } else { typed(&text) };
     // Enter in the same breath would count as part of the paste.
     let wait = 200 + (data.len() as u64 / 40).min(1000);
     b.send(&Request::Input { id: id.clone(), data: data.into_bytes() })?;
@@ -703,6 +728,17 @@ mod tests {
 
     fn kinds(items: &[Item]) -> Vec<(&str, &str)> {
         items.iter().map(|i| (i.k, i.text.as_str())).collect()
+    }
+
+    #[test]
+    fn images_in_messages() {
+        let img = serde_json::json!({"type":"image","source":{}});
+        let name = tr("[image]", "[imagen]");
+        let of = |t: &str| text_of(&serde_json::json!([{"type":"text","text":t}, img]));
+        assert_eq!(of("[Image #1] what is this?"), format!("what is this?\n{name}"));
+        assert_eq!(of("[Image #12]"), name);
+        assert_eq!(of("see [Image #x] here"), format!("see [Image #x] here\n{name}"));
+        assert_eq!(text_of(&serde_json::json!([{"type":"text","text":"[Image #1] typed"}])), "[Image #1] typed");
     }
 
     #[test]

@@ -64,9 +64,13 @@ export function initNotify(toast: (e: unknown) => void) {
       open.onclick = () => invoke("notify_settings").catch(toast);
       const test = el("button", "primary", t("Try it", "Probar"));
       const check = () => invoke<string>("notify_status").then((s) => {
-        open.hidden = s !== "denied";
+        open.hidden = s !== "denied" && s !== "mirrored";
         state.textContent = {
           allowed: t("Allowed in macOS.", "Permitidas en macOS."),
+          mirrored: t(
+            "Your screen is mirrored or shared, and macOS shows no banners meanwhile. Turn on “Allow notifications when mirroring or sharing the display”. Until then, Deck plays the sound itself.",
+            "Tienes la pantalla duplicada o compartida, y macOS no muestra avisos mientras tanto. Activa «Permitir notificaciones al duplicar o compartir la pantalla». Hasta entonces, el sonido lo pone Deck.",
+          ),
           denied: t("macOS has them blocked for Deck.", "macOS las tiene bloqueadas para Deck."),
           unknown: t("macOS will ask for permission the first time.", "macOS pedirá permiso la primera vez."),
         }[s] ?? t("Not available in this copy of Deck.", "No disponibles en esta copia de Deck.");

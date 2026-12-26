@@ -11,6 +11,7 @@ import { menuIn, type Menu, type Option } from "./agentmenu";
 import { cachedModels, main as mainModels } from "./agentopts";
 import { closeOptions, drawOptions, type Context } from "./chatopts";
 import { el } from "./ext";
+import { keepImage, pastedImages } from "./images";
 import { t } from "./i18n";
 import { markdown, type PreviewHost } from "./preview";
 import { getSetting } from "./settings";
@@ -127,7 +128,15 @@ export class Chat {
   /// Messages sent whose line is not in the file yet.
   pending: { text: string; e: HTMLElement }[] = [];
 
+  /// Images to send with the message.
+  pics: { path: string; url: string }[] = [];
+  picsRow = el("div", "ch-pics");
+
   constructor(public id: string) {
+    this.input.onpaste = (e) => {
+      const files = pastedImages(e);
+      if (files.length) this.attach(files);
+    };
     this.more.hidden = true;
     this.more.onclick = () => this.earlier();
     this.scroll.append(this.more, this.list, this.status);
@@ -145,11 +154,12 @@ export class Chat {
         this.stop();
       }
     };
-    this.sendB.onclick = () => (this.working() && !this.input.value.trim() ? this.stop() : this.send());
+    this.sendB.onclick = () => (this.working() && this.empty() ? this.stop() : this.send());
     this.peekB.title = t("Show the console under the chat", "Mostrar la consola debajo del chat");
     this.peekB.textContent = "›_";
     this.peekB.onclick = () => this.console_();
-    this.box.append(this.input, this.peekB, this.sendB);
+    this.picsRow.hidden = true;
+    this.box.append(this.picsRow, this.input, this.peekB, this.sendB);
     this.card.hidden = true;
     this.card.tabIndex = -1;
     this.card.onkeydown = (e) => this.key(e);
@@ -167,6 +177,39 @@ export class Chat {
   grow() {
     this.input.style.height = "auto";
     this.input.style.height = `${Math.min(this.input.scrollHeight, 220)}px`;
+    this.draw();
+  }
+
+  empty() {
+    return !this.input.value.trim() && !this.pics.length;
+  }
+
+  async attach(files: File[]) {
+    try {
+      for (const f of files) this.pics.push(await keepImage(f));
+    } catch (e) {
+      host.toast(e);
+    }
+    this.drawPics();
+  }
+
+  drawPics() {
+    this.picsRow.hidden = !this.pics.length;
+    this.picsRow.replaceChildren(...this.pics.map((p) => {
+      const b = el("button", "ch-pic");
+      const img = el("img") as HTMLImageElement;
+      img.src = p.url;
+      img.alt = "";
+      b.append(img, el("span", "", "×"));
+      b.title = t("Remove image", "Quitar imagen");
+      b.setAttribute("aria-label", b.title);
+      b.onclick = () => {
+        this.pics = this.pics.filter((x) => x !== p);
+        this.drawPics();
+        this.input.focus();
+      };
+      return b;
+    }));
     this.draw();
   }
 
@@ -204,10 +247,10 @@ export class Chat {
             : "";
     if (this.status.textContent !== text) this.status.textContent = text;
     this.status.className = "ch-status" + (this.dialog ? " ask" : working ? " work" : "");
-    const stop = working && !this.input.value.trim();
+    const stop = working && this.empty();
     this.sendB.textContent = stop ? "■" : "↑";
     this.sendB.title = stop ? t("Stop (⎋)", "Parar (⎋)") : t("Send (⏎)", "Enviar (⏎)");
-    (this.sendB as HTMLButtonElement).disabled = this.dialog || (!stop && !this.input.value.trim());
+    (this.sendB as HTMLButtonElement).disabled = this.dialog || (!stop && this.empty());
     this.input.placeholder = this.dialog ? t("Answer below first", "Responde abajo primero") : t("Message (⇧⏎ for a new line, / for commands)", "Mensaje (⇧⏎ para otra línea, / para comandos)");
     this.peekB.classList.toggle("on", this.peek);
     const off = String(working || this.dialog);
@@ -477,20 +520,23 @@ export class Chat {
     const text = this.input.value.trim();
     const tm = host.term(this.id);
     // Enter would answer a dialog: look at the console right now.
-    if (!text || !tm) return;
+    if (this.empty() || !tm) return;
     if (menuIn(tm.term)) return this.draw();
+    const pics = this.pics;
+    this.pics = [];
     this.input.value = "";
+    this.drawPics();
     this.grow();
-    const command = text.startsWith("/") && !text.includes("\n");
+    const command = !pics.length && text.startsWith("/") && !text.includes("\n");
     if (!command) {
-      const e = this.message({ k: "user", text, error: false });
+      const e = this.message({ k: "user", text: [text, ...pics.map(() => t("[image]", "[imagen]"))].filter(Boolean).join("\n"), error: false });
       e.classList.add("pending");
       this.list.append(e);
       this.pending.push({ text, e });
     }
     this.end(true);
     try {
-      await invoke("chat_send", { id: this.id, text });
+      await invoke("chat_send", { id: this.id, text, images: pics.map((p) => p.path) });
       // A command answers in the console, often with a menu.
       if (command) {
         for (let i = 0; i < 4 && !this.dialog; i++) {
@@ -503,6 +549,8 @@ export class Chat {
     } catch (e) {
       this.pending.pop()?.e.remove();
       this.input.value = text;
+      this.pics = pics;
+      this.drawPics();
       this.grow();
       host.toast(e);
     }
