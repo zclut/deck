@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod branches;
 mod commands;
 mod models;
 mod projects;
@@ -271,7 +272,7 @@ fn tree(b: State<Backend>) -> Res<Value> {
                 "icon": p.icon,
                 "color": p.color,
                 "group": p.group,
-                "folders": p.folders.iter().map(|f| json!({
+                "folders": p.folders.iter().map(|f| (f, branches::gaps(&f.repo_path, &f.workspaces))).map(|(f, gaps)| json!({
                     "name": f.name,
                     "path": f.repo_path,
                     "workspaces": f.workspaces.iter().map(|w| json!({
@@ -279,6 +280,8 @@ fn tree(b: State<Backend>) -> Res<Value> {
                         "branch": w.branch(),
                         "path": w.path,
                         "worktree": matches!(w.kind, WorkspaceKind::Worktree { .. }),
+                        "base": match &w.kind { WorkspaceKind::Worktree { base, .. } if !base.is_empty() => Some(base), _ => None },
+                        "gap": gaps.get(&w.path),
                         "missing": !state::expand_home(&w.path).is_dir(),
                         "activeTab": w.active_tab,
                         "tabs": w.tabs.iter().map(|t| tab_json(t, &sessions, &agents, &typed)).collect::<Vec<_>>(),
@@ -856,7 +859,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
+            projects::pick_folder, projects::project_add, projects::folder_add, branches::workspace_create, branches::prepare_tab, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,

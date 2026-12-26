@@ -152,7 +152,10 @@ pub fn add_worktree(repo: &Path, branch: &str, base: &str) -> Result<PathBuf> {
         if base.starts_with('-') {
             bail!(trf!("invalid base: {base}", "base inválida: {base}"));
         }
-        git(repo, &["worktree", "add", "-b", branch, &p, base])?;
+        // `origin/x` as x follows it; any other new branch follows none, or
+        // git would tie it to the remote one it starts from.
+        let same = base.split_once('/').is_some_and(|(_, b)| b == branch) && !branch_exists(repo, base);
+        git(repo, &["worktree", "add", if same { "--track" } else { "--no-track" }, "-b", branch, &p, base])?;
     }
     Ok(path.canonicalize().unwrap_or(path))
 }
@@ -563,6 +566,17 @@ mod tests {
         assert!(q.ends_with("tienda-wt/fix-auth"));
 
         assert!(add_worktree(&r, "bad..name", "dev").is_err());
+        // Only the remote's own branch is followed.
+        let head = git(&r, &["rev-parse", "HEAD"]).unwrap();
+        git(&r, &["remote", "add", "origin", "/nowhere"]).unwrap();
+        git(&r, &["update-ref", "refs/remotes/origin/far", head.trim()]).unwrap();
+        let upstream = |b: &str| git(&r, &["for-each-ref", "--format=%(upstream:short)", &format!("refs/heads/{b}")]).unwrap().trim().to_string();
+        let far = add_worktree(&r, "far", "origin/far").unwrap();
+        let mine = add_worktree(&r, "mine", "origin/far").unwrap();
+        assert_eq!((upstream("far").as_str(), upstream("mine").as_str()), ("origin/far", ""));
+        for w in [far, mine] {
+            remove_worktree(&r, &w).unwrap();
+        }
         assert!(add_worktree(&r, "nueva", "no-existe").is_err());
         assert!(add_worktree(&r, "-x", "dev").is_err());
 

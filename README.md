@@ -92,7 +92,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 ## In both
 
 - 🌳 **Projects → folders → workspaces → tabs.** A project groups repos (say `backend` and `frontend`). Each repo has workspaces: the main checkout plus one git worktree per branch.
-- 🌿 **Git worktrees built in.** A new workspace gets its branch in its own worktree at `<repo>-wt/<branch>`. Deleting one is refused while it has uncommitted changes.
+- 🌿 **Git worktrees built in.** A new workspace gets its branch in its own worktree at `<repo>-wt/<branch>`. Deleting one is refused while it has uncommitted changes. In the desktop app, *New branch from here…* starts one from any branch (with its `.env`, `node_modules` and, if you want, its uncommitted changes) while the original goes on working.
 - 🤖 **Agent aware.** Claude Code and Codex report *working / waiting / done* through hooks. Deck passes them at launch, so your own config is never touched. Claude conversations come back with `claude --resume` when a tab restarts.
 - ♻️ **Agents stay alive.** A small daemon owns every process. Close Deck, reopen it later, and your agents are where you left them.
 - 🧩 **Your own agents.** Add any agent CLI: name, command, arguments and how it takes the prompt.

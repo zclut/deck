@@ -37,6 +37,13 @@ export interface ScmHost {
   ws(): string | null;
   toast(m: unknown): void;
   confirm(text: string, yes?: string): Promise<boolean>;
+  /// The other workspace of this repository that is on `branch`, if any.
+  openIn(branch: string): string | null;
+  goTo(ws: string): void;
+  /// The dialog for a workspace of its own on `name`, from `base`.
+  ownWorkspace(name: string, base?: string): void;
+  /// Agents working in this workspace.
+  working(): number;
   openPath(rel: string): void;
   fileIcon(name: string): HTMLElement;
   /// New status: the explorer's marks and the badge follow it.
@@ -593,6 +600,8 @@ function menu(x: number, y: number, items: Item[]) {
 }
 
 // ── branch picker (like VS Code's "Checkout to…") ──
+// A branch opens in a workspace of its own, so what runs here goes on;
+// changing this folder's branch is the second choice.
 
 async function branchPicker(create = false) {
   const ws = host.ws();
@@ -612,33 +621,49 @@ async function branchPicker(create = false) {
   document.body.append(wrap);
   let naming = create;
   let sel = 0;
-  type Entry = { label: string; sub: string; icon: string; fn: () => void };
+  type Entry = { label: string; sub: string; icon: string; fn: () => void; here?: () => void };
   const close = () => wrap.remove();
   const entries = (): Entry[] => {
     const q = input.value.trim();
     if (naming)
-      return [{ label: q ? t(`Create branch "${q}"`, `Crear rama "${q}"`) : t("Please provide a new branch name", "Escriba el nombre de la nueva rama"), sub: q ? t("from HEAD", "desde HEAD") : "", icon: "add", fn: () => q && checkout(q, true) }];
+      return [{ label: q ? t(`Create branch "${q}"`, `Crear rama "${q}"`) : t("Please provide a new branch name", "Escriba el nombre de la nueva rama"), sub: "", icon: "add", ...(q ? { fn: () => own(q), here: () => checkout(q, true) } : { fn: () => {} }) }];
     const ql = q.toLowerCase();
     const out: Entry[] = [];
-    if (q && !branches.some((b) => b.name === q)) out.push({ label: t(`Create branch "${q}"`, `Crear rama "${q}"`), sub: t("from HEAD", "desde HEAD"), icon: "add", fn: () => checkout(q, true) });
+    if (q && !branches.some((b) => b.name === q)) out.push({ label: t(`Create branch "${q}"`, `Crear rama "${q}"`), sub: "", icon: "add", fn: () => own(q), here: () => checkout(q, true) });
     else out.push({ label: t("Create new branch…", "Crear nueva rama…"), sub: "", icon: "add", fn: () => ((naming = true), (sel = 0), draw()) });
     for (const b of branches) {
       if (ql && !b.name.toLowerCase().includes(ql)) continue;
+      const at = b.current ? null : host.openIn(local(b));
       out.push({
         label: b.name,
-        sub: `${b.current ? t("current · ", "actual · ") : ""}${b.remote ? t("remote branch · ", "rama remota · ") : ""}${b.hash} · ${b.date}`,
+        sub: `${b.current ? t("current · ", "actual · ") : at ? t("open · ", "abierta · ") : ""}${b.remote ? t("remote branch · ", "rama remota · ") : ""}${b.hash} · ${b.date}`,
         icon: b.remote ? "cloud" : "branch",
-        fn: () => (b.current ? close() : checkout(b.name, false)),
+        fn: () => (close(), at ? host.goTo(at) : b.current ? undefined : host.ownWorkspace(local(b), b.name)),
+        // git has a branch in one folder at a time.
+        here: b.current || at ? undefined : () => checkout(b.name, false),
       });
     }
     return out;
   };
-  const checkout = (name: string, create: boolean) => {
+  /// `origin/x` is worked on as x.
+  const local = (b: Branch) => (b.remote ? b.name.slice(b.name.indexOf("/") + 1) : b.name);
+  const own = (name: string) => {
     close();
+    host.ownWorkspace(name, branches.find((b) => b.current)?.name);
+  };
+  const checkout = async (name: string, create: boolean) => {
+    close();
+    const n = host.working();
+    // A new one from here changes no file.
+    if (n && !create && !(await host.confirm(
+      t(`${n} agent(s) working in this folder: changing its branch changes the files under them. Change it anyway?`, `Hay ${n} agente(s) trabajando en esta carpeta: si cambias la rama, les cambian los ficheros. ¿Cambiarla igualmente?`),
+      t("Change branch", "Cambiar rama"),
+    ))) return;
+    if (host.ws() !== ws) return;
     act("scm_checkout", { name, create }, (m) => host.toast(m));
   };
   const draw = () => {
-    input.placeholder = naming ? t("Branch name (Enter to create, Esc to cancel)", "Nombre de la rama (Enter para crearla, Esc para cancelar)") : t("Select a branch or tag to checkout", "Seleccione una rama o referencia para cambiar a ella");
+    input.placeholder = naming ? t("Branch name (Enter to create, Esc to cancel)", "Nombre de la rama (Enter para crearla, Esc para cancelar)") : t("Open a branch in its own workspace (⌘⏎: in this folder)", "Abrir una rama en su propio workspace (⌘⏎: en esta carpeta)");
     const es = entries();
     sel = Math.max(0, Math.min(sel, es.length - 1));
     list.replaceChildren();
@@ -647,6 +672,15 @@ async function branchPicker(create = false) {
       it.innerHTML = svg(e.icon);
       it.append(h("span", "", e.label), h("span", "sub", e.sub));
       it.onclick = () => e.fn();
+      if (e.here) {
+        const b = h("button", "here-btn", naming || e.icon === "add" ? t("Create here", "Crear aquí") : t("Switch here", "Cambiar aquí"));
+        b.title = t("In this same folder (⌘⏎)", "En esta misma carpeta (⌘⏎)");
+        b.onclick = (ev) => {
+          ev.stopPropagation();
+          e.here!();
+        };
+        it.append(b);
+      } else if (e.icon !== "add") it.append(h("span", "here-btn none"));
       list.append(it);
     });
     list.querySelector(".item.sel")?.scrollIntoView({ block: "nearest" });
@@ -659,8 +693,14 @@ async function branchPicker(create = false) {
     const n = entries().length;
     if (e.key === "ArrowDown") sel = Math.min(sel + 1, n - 1);
     else if (e.key === "ArrowUp") sel = Math.max(sel - 1, 0);
-    else if (e.key === "Enter") return entries()[sel]?.fn();
-    else if (e.key === "Escape") {
+    else if (e.key === "Enter") {
+      const it = entries()[sel];
+      // Or the same key would also press the dialog's button.
+      e.preventDefault();
+      e.stopPropagation();
+      e.metaKey || e.ctrlKey ? it?.here?.() : it?.fn();
+      return;
+    } else if (e.key === "Escape") {
       e.stopPropagation();
       return close();
     } else return;

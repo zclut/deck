@@ -166,6 +166,16 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .con::before { content: ""; position: absolute; z-index: 1; left: -13.75px; top: -10px; width: 11px; height: 22px; border: 1.5px solid color-mix(in srgb, var(--branch) 55%, var(--bg-1)); border-top: 0; border-right: 0; border-bottom-left-radius: 7px; pointer-events: none; }
 .con + .con::before { top: -12px; height: 24px; }
 .branch:has(> .con) { padding-bottom: 4px; }
+/* branches that came from this one, hanging like its consoles */
+.kids > .branch { --x: calc(var(--up) + 20px); }
+.branch { --up: 20px; }
+.one-folder .branch { --up: 8px; }
+.kids .kids > .branch { --x: calc(var(--up) + 40px); }
+.kids .kids .kids > .branch { --x: calc(var(--up) + 60px); }
+.kids > .branch::before { left: calc(var(--x) - 13.75px); }
+.kids > .branch.first::before { top: -13px; }
+.kids > .branch::after { content: ""; position: absolute; z-index: 1; left: calc(var(--x) - 13.75px); top: 2px; width: 13px; height: 11.5px; border: 1.5px solid var(--line-2); border-top: 0; border-right: 0; border-bottom-left-radius: 7px; pointer-events: none; }
+.gap { flex: none; font-size: 11px; color: var(--text-3); }
 .port { flex: none; padding: 0 6px; font: 11px/17px var(--mono); color: var(--ok); background: var(--bg-3); border-radius: 5px; }
 .port:hover { color: var(--text); }
 .tab .nm { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
@@ -378,6 +388,10 @@ mark { background: rgba(234, 92, 0, .33); color: inherit; border-radius: 2px; ou
 .finder-list .item.sel { background: var(--accent); color: #fff; }
 .finder-list .item .sub { color: var(--text-3); margin-left: auto; font-size: 12px; }
 .finder-list .item.sel .sub { color: #dfe9ff; }
+.here-btn { flex: none; min-width: 92px; padding: 2px 8px; font-size: 12px; text-align: center; color: var(--text-2); background: var(--bg-3); border-radius: 5px; }
+.here-btn:hover { color: var(--text); }
+.here-btn.none { visibility: hidden; }
+.finder-list .item.sel .here-btn { color: #fff; background: rgba(255, 255, 255, .18); }
 #confirm { margin-top: 10vh; width: 360px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 12px; padding: 16px; }
 #confirm .row { justify-content: flex-end; padding: 0; }
 #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-3); border: 1px solid var(--line-2);

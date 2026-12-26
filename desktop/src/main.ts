@@ -77,6 +77,9 @@ interface WsInfo {
   branch: string;
   path: string;
   worktree: boolean;
+  /// The branch it came from, and how many commits each has of its own.
+  base?: string | null;
+  gap?: [number, number] | null;
   missing: boolean;
   activeTab: number;
   tabs: TabInfo[];
@@ -285,6 +288,10 @@ const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 function allWs(): { p: ProjectInfo; f: FolderInfo; w: WsInfo }[] {
   return tree.projects.flatMap((p) => p.folders.flatMap((f) => f.workspaces.map((w) => ({ p, f, w }))));
+}
+/// The workspace of `repo` on `branch`.
+function wsOn(repo: string, branch: string): string | null {
+  return allWs().find((x) => x.f.path === repo && !x.w.missing && x.w.branch === branch)?.w.path ?? null;
 }
 function currentWs(): WsInfo | undefined {
   return allWs().find((x) => x.w.path === activeWs)?.w;
@@ -522,15 +529,16 @@ function renderTree() {
         fr.title = f.path;
         if (!only) box.append(fr);
         if (shut) continue;
-        for (const w of f.workspaces) {
+        // Each under the one it came from, while that one is open.
+        const drawWs = (w: WsInfo, i: number, list: WsInfo[]): HTMLElement => {
           // The files open are in the tab bar, not here.
           const running = w.tabs.filter((t) => t.status === "running" && t.kind !== "editor");
           const open = running.length > 0 && listOpen(w.path);
-          const at = f.workspaces.indexOf(w);
-          const branch = el("div", "branch" + (at ? "" : " first") + (at === f.workspaces.length - 1 ? " last" : ""));
+          const branch = el("div", "branch" + (i ? "" : " first") + (i === list.length - 1 ? " last" : ""));
           const r = el("div", "row ws" + (w.path === activeWs ? " sel" : "") + (w.missing ? " missing" : ""));
           r.title = w.path;
           r.append(branchNode(w, running, open), el("span", "grow", w.worktree ? w.branch : w.name));
+          if (w.base && w.gap) r.append(...gapMark(w.base, w.gap));
           r.append(...portChips(w.path));
           if (running.length && !open) r.append(consoleChips(w, running));
           // Again on the open one: its consoles are listed or not.
@@ -557,8 +565,15 @@ function renderTree() {
           };
           branch.append(r);
           if (open) branch.append(...consoleRows(w, running));
-          box.append(branch);
-        }
+          const kids = childrenOf(f, w);
+          if (kids.length) {
+            const under = el("div", "kids");
+            under.append(...kids.map(drawWs));
+            branch.append(under);
+          }
+          return branch;
+        };
+        box.append(...childrenOf(f, null).map(drawWs));
       }
     }
     root.append(box);
@@ -572,6 +587,30 @@ function renderTree() {
     empty.onclick = () => addProject();
     root.append(empty);
   }
+}
+
+/// The workspaces of a folder that came from `parent`'s branch; null: those
+/// whose origin isn't open (or that go round in a circle).
+function childrenOf(f: FolderInfo, parent: WsInfo | null): WsInfo[] {
+  const up = (w: WsInfo) => (w.base ? f.workspaces.find((x) => x !== w && x.branch === w.base) : undefined);
+  const root = (w: WsInfo) => {
+    const seen = new Set<WsInfo>();
+    for (let x: WsInfo | undefined = up(w); x; x = up(x)) {
+      if (x === w) return true;
+      if (seen.has(x)) break;
+      seen.add(x);
+    }
+    return !up(w);
+  };
+  return f.workspaces.filter((w) => (parent ? up(w) === parent && !root(w) : root(w)));
+}
+
+/// How far a branch is from the one it came from.
+function gapMark(base: string, [ahead, behind]: [number, number]): HTMLElement[] {
+  if (!ahead && !behind) return [];
+  const e = el("span", "gap", [ahead ? `↑${ahead}` : "", behind ? `↓${behind}` : ""].filter(Boolean).join(" "));
+  e.title = t(`From ${base}: ${ahead} commit(s) of its own, ${behind} of ${base} it doesn't have`, `Sale de ${base}: tiene ${ahead} commit(s) propios y le faltan ${behind} de ${base}`);
+  return [e];
 }
 
 /// An arrow that points down when what it heads is open.
@@ -981,6 +1020,7 @@ function renameInline(row: HTMLElement, current: string, save: (name: string) =>
 
 function wsMenu(x: number, y: number, repo: string, w: WsInfo) {
   popMenu(x, y, [
+    ...(w.missing ? [] : [[t("New branch from here…", "Nueva rama desde aquí…"), () => openNewWorkspace(repo, { base: w.branch })], null] as ([string, () => void] | null)[]),
     [t("Show in Finder", "Mostrar en Finder"), () => invoke("reveal", { path: w.path }).catch(toast)],
     [t("Copy path", "Copiar ruta"), () => copy(w.path)],
     ...(w.worktree ? [null, [t("Delete workspace…", "Eliminar workspace…"), () => deleteWs(repo, w), "danger"] as [string, () => void, string]] : []),
@@ -990,6 +1030,9 @@ function wsMenu(x: number, y: number, repo: string, w: WsInfo) {
 /// Delete a worktree workspace, like the TUI's X: never with uncommitted
 /// changes; its branch only if asked and merged.
 async function deleteWs(repo: string, w: WsInfo) {
+  if (w.tabs.some((x) => x.status === "running" && agentOf(x) === "working")) {
+    return toast(t(`An agent is working in ${w.branch}: not deleting it`, `Hay un agente trabajando en ${w.branch}: no lo borro`));
+  }
   let info: { missing: boolean; changes: number; first: string | null };
   try {
     info = await invoke("workspace_check", { path: w.path });
@@ -1048,7 +1091,7 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
     [t("Group…", "Grupo…"), () => groupMenu(x, y, pi)],
     null,
     [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
-    [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
+    [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace((p.folders.find((f) => f.workspaces.some((w) => w.path === activeWs)) ?? p.folders[0])?.path, { among: p.folders.map((f) => f.path) })],
     ...(p.folders.length === 1
       ? ([
           null,
@@ -1839,6 +1882,13 @@ initScm({
   ws: () => activeWs,
   toast,
   confirm: confirmBox,
+  openIn: (branch) => {
+    const repo = allWs().find((x) => x.w.path === activeWs)?.f.path;
+    return repo ? wsOn(repo, branch) : null;
+  },
+  goTo: selectWs,
+  ownWorkspace: (name, base) => openNewWorkspace(allWs().find((x) => x.w.path === activeWs)?.f.path, { name, base }),
+  working: () => currentWs()?.tabs.filter((x) => x.status === "running" && agentOf(x) === "working").length ?? 0,
   openPath: (rel) => openPath(rel),
   fileIcon,
   onChanges: (list) => {
@@ -2666,6 +2716,8 @@ $("add-project").onclick = () => addProject();
 initNewWorkspace({
   folders: () => tree.projects.flatMap((p) => p.folders.map((f) => ({ label: p.folders.length > 1 ? `${p.name} / ${f.name}` : p.name, repo: f.path }))),
   defaultRepo: () => allWs().find((x) => x.w.path === activeWs)?.f.path ?? null,
+  openIn: (repo, branch) => wsOn(repo, branch),
+  goTo: selectWs,
   toast,
   created: async (ws, tab) => {
     await reload();

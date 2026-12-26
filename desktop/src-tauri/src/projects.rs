@@ -6,6 +6,7 @@ use std::process::Command;
 use deck::config;
 use deck::i18n::tr;
 use deck::model::Project;
+use deck::protocol::AgentState;
 use deck::state;
 use deck::trf;
 use serde::Deserialize;
@@ -60,37 +61,6 @@ pub fn folder_add(b: State<Backend>, project: usize, path: PathBuf) -> Res<Strin
     p.collapsed = false;
     b.save(&projects, active)?;
     Ok(ws)
-}
-
-/// New worktree workspace on `branch` for the folder whose repo is `repo`.
-/// An existing branch is checked out; a new one starts at `base`.
-/// Returns the new workspace's path.
-#[tauri::command]
-pub async fn workspace_create(b: State<'_, Backend>, repo: PathBuf, branch: String, base: String) -> Res<String> {
-    let branch = branch.trim().to_string();
-    if branch.is_empty() {
-        return Err(tr("enter the branch name", "pon el nombre de la rama").into());
-    }
-    let base = if base.trim().is_empty() { "HEAD".to_string() } else { base.trim().to_string() };
-    let (r, br, bs) = (repo.clone(), branch.clone(), base.clone());
-    let path = tauri::async_runtime::spawn_blocking(move || deck::git::add_worktree(&r, &br, &bs))
-        .await
-        .map_err(err)?
-        .map_err(|e| format!("{e:#}"))?;
-    let ws = state::new_workspace(&path, deck::model::WorkspaceKind::Worktree { branch, base });
-    let (mut projects, _) = b.load()?;
-    let mut at = None;
-    for (pi, p) in projects.iter_mut().enumerate() {
-        if let Some(f) = p.folders.iter_mut().find(|f| f.repo_path == repo) {
-            f.workspaces.push(ws);
-            p.collapsed = false;
-            at = Some(pi);
-            break;
-        }
-    }
-    let active = at.ok_or(tr("folder not found", "carpeta no encontrada"))?;
-    b.save(&projects, active)?;
-    Ok(path.display().to_string())
 }
 
 /// Rename project `index` (only its name in deck).
@@ -234,10 +204,16 @@ pub async fn workspace_check(path: PathBuf) -> Res<Value> {
 }
 
 /// Delete the worktree at `path` of `repo` (refused if it has uncommitted
-/// changes), and its branch too if asked and merged (`git branch -d`).
+/// changes or an agent works in it), and its branch too if asked and merged (`git branch -d`).
 /// Its consoles stop and it leaves the sidebar. Returns what was done.
 #[tauri::command]
 pub async fn workspace_delete(b: State<'_, Backend>, repo: PathBuf, path: PathBuf, branch: Option<String>) -> Res<String> {
+    let (projects, _) = b.load()?;
+    let here = projects.iter().flat_map(|p| &p.folders).flat_map(|f| &f.workspaces).find(|w| w.path == path);
+    let agents = b.agents.lock().unwrap().clone();
+    if here.is_some_and(|w| w.tabs.iter().any(|t| agents.get(&t.id) == Some(&AgentState::Working))) {
+        return Err(tr("an agent is working there: not deleting it", "hay un agente trabajando ahí: no lo borro").into());
+    }
     let (r, p) = (repo.clone(), path.clone());
     let msg = tauri::async_runtime::spawn_blocking(move || -> Res<String> {
         deck::git::remove_worktree(&r, &p).map_err(|e| format!("{e:#}"))?;
