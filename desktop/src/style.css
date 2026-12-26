@@ -165,6 +165,8 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .tab .nm { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 #cmd-btn[hidden] { display: none; }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.busy { flex: none; width: 11px; height: 11px; border: 2px solid var(--ok); border-right-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .busy { animation: none; } }
 .dot.working { background: var(--ok); animation: pulse 1.2s ease-in-out infinite; }
 .dot.waiting { background: var(--warn); }
 .dot.done { background: var(--accent); }
@@ -278,6 +280,8 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
 }
 #term-host { flex: 1; min-height: 0; padding: 6px 0 0 10px; }
 #term-host .xterm { height: 100%; }
+/* a theme's background up to the edges */
+.term-box { background: var(--edge, transparent); box-shadow: 0 0 0 12px var(--edge, transparent); clip-path: inset(-6px 0 0 -10px); }
 .empty { position: absolute; inset: 80px 0 auto; text-align: center; color: var(--text-2); }
 .exited-bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 14px; background: var(--bg-2);
   border-top: 1px solid var(--line); color: var(--text-2); display: none; }
@@ -314,6 +318,9 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
 #explorer:focus .node.sel { border-color: var(--accent); background: #22365a; }
 .node .tw { width: 16px; flex: none; text-align: center; color: var(--text-2); font-size: 10px; }
 .node .fi { width: 18px; flex: none; text-align: center; font: 600 9.5px var(--mono); margin-right: 5px; }
+.fi.sym { display: grid; place-items: center; }
+.fi.sym img { display: block; width: 17px; height: 17px; }
+.tab .fi.sym { flex: none; }
 .node .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .node .gm { font: 600 11px var(--mono); margin-left: 6px; }
 .node.M .nm, .node.M .gm { color: #e2c08d; }
@@ -492,3 +499,4 @@ button.ps-color.none { border: 1px solid var(--text-3); background: linear-gradi
 .syn-row .grow { flex: 1; }
 .syn-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .syn-form input { flex: 1 1 180px; min-width: 0; }
+.th-sample { margin: 10px 0 0; padding: 12px 14px; font: 12px/1.6 var(--mono); border-radius: 10px; overflow: hidden; }

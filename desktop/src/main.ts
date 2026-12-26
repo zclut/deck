@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { handleKey, matches, registerAction } from "./keymap";
-import { getSetting, loadSettings, registerSettingsSection, renderSettings, setSetting } from "./settings";
+import { getSetting, loadSettings, onSettingChange, registerSettingsSection, renderSettings, setSetting } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
 import { decorate, emptyDirs, initFileOps, isEditing, loadEmptyDirs, menuItems } from "./fileops";
@@ -27,7 +27,8 @@ import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showCh
 import "./chat.css";
 import { drawInbox, initInbox, renderInbox, type InboxAgent } from "./inbox";
 import "./inbox.css";
-import { initEditor } from "./editor";
+import { initEditor, loadThemes, vimBackground } from "./editor";
+import { fileSymbol, folderSymbol, symbolsOn } from "./symbols";
 import { agentNews, initNotify } from "./notify";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
@@ -189,6 +190,13 @@ class Term {
     }
   }
 
+  /// With a theme in vim, its background fills the console's edges too.
+  paint(bg: string | null) {
+    const want = bg ?? THEME.background;
+    if (this.term.options.theme?.background !== want) this.term.options.theme = { ...THEME, background: want };
+    this.box.style.setProperty("--edge", want);
+  }
+
   mount(parent: HTMLElement) {
     if (this.box.parentElement !== parent) parent.appendChild(this.box);
     if (!this.opened) {
@@ -302,6 +310,25 @@ function icon(kind: string): HTMLElement {
   return el("span", "ico muted", "•");
 }
 
+/// What the agents among `tabs` are up to, for the row that holds them: one
+/// needs the user, or some work (how many, in its title).
+function busyMark(tabs: TabInfo[]): HTMLElement[] {
+  const live = tabs.filter((x) => x.status === "running").map(agentOf);
+  const n = (s: AgentState) => live.filter((x) => x === s).length;
+  const out: HTMLElement[] = [];
+  if (n("working")) {
+    const e = el("span", "busy");
+    e.title = n("working") > 1 ? t(`${n("working")} agents working`, `${n("working")} agentes trabajando`) : t("An agent is working", "Un agente está trabajando");
+    out.push(e);
+  }
+  if (n("waiting")) {
+    const e = el("span", "dot waiting");
+    e.title = t("An agent needs you", "Un agente te necesita");
+    out.push(e);
+  }
+  return out;
+}
+
 function dotFor(t: TabInfo): HTMLElement {
   const a = agentOf(t);
   if (t.status === "exited") return el("span", `dot ${t.code ? "failed" : "exited"}`);
@@ -394,10 +421,12 @@ async function startTab(cmd: "open_tab" | "restart_tab", id: string, rows: numbe
         { yes: t("Recover", "Recuperar"), alt: t("Discard", "Descartar"), cancel: false },
       );
       await invoke("editor_recover", { id, keep: a !== "alt", rows, cols });
-      if (a !== "alt") return;
+      if (a !== "alt") return void reload();
     }
   }
   await invoke(cmd, { id, rows, cols });
+  // It runs now: the sidebar shows it at once, not at the next look.
+  if (findTab(id)?.t.status !== "running") reload();
 }
 
 // ── sidebar ─────────────────────────────────────────────────────────────
@@ -436,8 +465,7 @@ function renderTree() {
       e.preventDefault();
       projectMenu(e.clientX, e.clientY, pi, head);
     };
-    const waiting = p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((t) => agentOf(t) === "waiting")));
-    if (waiting) head.append(el("span", "dot waiting"));
+    head.append(...busyMark(p.folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs))));
     head.onclick = () => {
       fold(p.name, !folded);
     };
@@ -458,6 +486,7 @@ function renderTree() {
           openNewWorkspace(f.path);
         };
         const fi = p.folders.indexOf(f);
+        if (shut) fr.append(...busyMark(f.workspaces.flatMap((w) => w.tabs)));
         fr.append(nw, moreBtn((x, y) => folderMenu(x, y, pi, fi, fr)));
         fr.oncontextmenu = (e) => {
           e.preventDefault();
@@ -467,7 +496,8 @@ function renderTree() {
         if (!only) box.append(fr);
         if (shut) continue;
         for (const w of f.workspaces) {
-          const running = w.tabs.filter((t) => t.status === "running");
+          // The files open are in the tab bar, not here.
+          const running = w.tabs.filter((t) => t.status === "running" && t.kind !== "editor");
           const open = running.length > 0 && listOpen(w.path);
           const at = f.workspaces.indexOf(w);
           const branch = el("div", "branch" + (at ? "" : " first") + (at === f.workspaces.length - 1 ? " last" : ""));
@@ -583,7 +613,7 @@ function groupRow(name: string, list: number[], root: HTMLElement): HTMLElement 
   r.setAttribute("aria-expanded", String(!shut));
   r.append(chevron(!shut), el("span", "grow", name));
   const tabs = list.flatMap((i) => tree.projects[i].folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs)));
-  if (shut && tabs.some((x) => agentOf(x) === "waiting")) r.append(el("span", "dot waiting"));
+  if (shut) r.append(...busyMark(tabs));
   if (shut) r.append(el("span", "muted", String(list.length)));
   const all = el("button", "lsec-btn");
   all.innerHTML = FOLD_ICON;
@@ -686,11 +716,11 @@ function drawListTitle() {
   const head = $("tree-head"), shut = collapsed.has(groupKey(""));
   const list = (grouped().get("") ?? []).map((i) => tree.projects[i]);
   head.setAttribute("aria-expanded", String(!shut));
-  head.querySelectorAll(".chev, .dot, .muted").forEach((e) => e.remove());
+  head.querySelectorAll(".chev, .dot, .busy, .muted").forEach((e) => e.remove());
   head.prepend(chevron(!shut));
   if (shut) {
     const about = [el("span", "muted", String(list.length))];
-    if (list.some((p) => p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((x) => agentOf(x) === "waiting"))))) about.unshift(el("span", "dot waiting"));
+    about.unshift(...busyMark(list.flatMap((p) => p.folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs)))));
     head.querySelector(".more")!.before(...about);
   }
   const label = $("tree-head").querySelector<HTMLElement>(".grow, .row-edit")!;
@@ -1140,7 +1170,7 @@ function renderTabs() {
       e.stopPropagation();
       closeTab(t.id);
     };
-    b.append(icon(t.kind), el("span", "nm", title), dotFor(t), x);
+    b.append(t.kind === "editor" && symbolsOn() ? fileSymbol(t.name) : icon(t.kind), el("span", "nm", title), dotFor(t), x);
     b.onclick = () => showTab(t.id);
     middleClose(b, () => closeTab(t.id));
     dragTab(b, t.id);
@@ -1283,6 +1313,7 @@ function showTerm() {
   if (!activeTab || !info) return showChat(null);
   const tm = termFor(activeTab);
   tm.box.dataset.id = activeTab;
+  tm.paint(info.t.kind === "editor" ? vimBackground() : null);
   tm.box.style.transform = "";
   tm.box.style.width = "";
   // Out of the page (another tab, a page over it) the browser forgets how
@@ -1802,6 +1833,7 @@ const ICONS: Record<string, [string, string]> = {
   txt: ["≡", "#9c9c9c"], env: ["⚙", "#e8d44d"], gitignore: ["◆", "#e05d44"], dockerfile: ["🐳", "#2496ed"],
 };
 function fileIcon(name: string): HTMLElement {
+  if (symbolsOn()) return fileSymbol(name);
   const lower = name.toLowerCase();
   const ext = lower.startsWith(".") && !lower.slice(1).includes(".") ? lower.slice(1) : lower.split(".").pop() ?? "";
   const [g, c] = ICONS[ext] ?? (lower === "dockerfile" ? ["◆", "#2496ed"] : lower === "makefile" ? ["M", "#e37933"] : ["≡", "#7d7d7d"]);
@@ -1929,6 +1961,7 @@ function renderExplorer() {
     }
     r.append(el("span", "tw", node.dir ? (expanded.has(node.path) ? "⌄" : "›") : ""));
     if (!node.dir) r.append(fileIcon(node.name));
+    else if (symbolsOn()) r.append(folderSymbol(node.name));
     r.append(el("span", "nm", node.name));
     if (!node.dir && mark) r.append(el("span", "gm", mark));
     r.title = ignored ? t(`${node.path} (ignored by git)`, `${node.path} (ignorado por git)`) : node.path;
@@ -2890,6 +2923,15 @@ listen("sessions", () => reload());
 listen<string>("notification-open", (e) => {
   goToTab(e.payload);
 });
+onSettingChange((key) => {
+  if (key === "fileIcons") {
+    renderExplorer();
+    renderTabs();
+    refreshScm();
+  } else if (key === "vimTheme") {
+    for (const [id, x] of terms) if (findTab(id)?.t.kind === "editor") x.paint(vimBackground());
+  }
+});
 initEditor(toast);
 initNotify(toast);
 $("fold-all").onclick = () => foldAll("");
@@ -2966,6 +3008,8 @@ setInterval(loadUsage, 5 * 60 * 1000);
 loadSettings().then(() => {
   drawSide();
   renderTree();
+  renderTabs();
+  loadThemes().then(fitActive);
   zoomConsoles(Number(getSetting("consoleFontSize")) || FONT.normal, false);
 });
 initFileOps({
