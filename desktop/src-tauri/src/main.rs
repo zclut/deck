@@ -10,6 +10,8 @@ mod projects;
 mod fileops;
 mod editor;
 mod chat;
+mod notify;
+mod ports;
 mod scm_cmds;
 
 use std::collections::HashMap;
@@ -831,6 +833,7 @@ fn main() {
                 eprintln!("deck: {e}");
             }
             automation::start(app.handle().clone());
+            notify::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -843,7 +846,8 @@ fn main() {
             commands::commands_list, commands::command_add, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
-            editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model,
+            editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model, chat::chat_titles, ports::ports_list,
+            notify::notify_show, notify::notify_status, notify::notify_settings,
             chat::chat_send,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,
             integrations::integration_tab, automation::bots_list, automation::bot_save, automation::bot_delete,

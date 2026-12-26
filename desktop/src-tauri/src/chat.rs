@@ -565,6 +565,85 @@ pub async fn chat_read(b: State<'_, Backend>, id: String, cursor: Option<Cursor>
     tauri::async_runtime::spawn_blocking(move || read(agent, &file, cursor, earlier)).await.map_err(err)?.map_err(err)
 }
 
+/// A file's size when it was read, and the title in it.
+type Title = (u64, Option<String>);
+static TITLES: Mutex<Option<HashMap<PathBuf, Title>>> = Mutex::new(None);
+/// Claude writes the title again every few turns: no need to go further back.
+const TITLE_BACK: u64 = 16 * STEP;
+
+/// The newest title in claude's file; one set by the user wins.
+fn claude_title(path: &Path) -> std::io::Result<Option<String>> {
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let (mut end, mut half) = (len, vec![]);
+    while end > 0 && len - end < TITLE_BACK {
+        let from = end.saturating_sub(STEP);
+        let mut buf = bytes(&mut f, from, end)?;
+        buf.extend_from_slice(&half);
+        end = from;
+        let head = if end == 0 { 0 } else { buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1) };
+        let mut found = [None, None];
+        for l in buf[head..].split(|b| *b == b'\n') {
+            // Only these short lines are worth parsing.
+            if l.len() > 4096 || !l.windows(7).any(|w| w == b"-title\"") {
+                continue;
+            }
+            let v: Value = serde_json::from_slice(l).unwrap_or_default();
+            for (i, (kind, key)) in [("custom-title", "customTitle"), ("ai-title", "aiTitle")].into_iter().enumerate() {
+                if v["type"] == kind {
+                    found[i] = v[key].as_str().map(str::to_string).filter(|t| !t.trim().is_empty());
+                }
+            }
+        }
+        let [custom, ai] = found;
+        if let Some(t) = custom.or(ai) {
+            return Ok(Some(t));
+        }
+        half = buf[..head].to_vec();
+    }
+    Ok(None)
+}
+
+/// Codex keeps every conversation's name in one index; the last one counts.
+fn codex_title(index: &str, id: &str) -> Option<String> {
+    let line = index.lines().rev().find(|l| l.contains(id))?;
+    let v: Value = serde_json::from_str(line).ok()?;
+    v["thread_name"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string)
+}
+
+fn title_of(agent: Agent, file: &Path) -> Option<String> {
+    if agent == Agent::Codex {
+        let name = file.file_stem()?.to_str()?;
+        let id = name.get(name.len().checked_sub(36)?..)?;
+        return codex_title(&std::fs::read_to_string(root("CODEX_HOME", ".codex").join("session_index.jsonl")).ok()?, id);
+    }
+    let len = std::fs::metadata(file).ok()?.len();
+    if let Some((at, t)) = TITLES.lock().unwrap().get_or_insert_default().get(file)
+        && *at == len
+    {
+        return t.clone();
+    }
+    let t = claude_title(file).ok()?;
+    TITLES.lock().unwrap().get_or_insert_default().insert(file.into(), (len, t.clone()));
+    t
+}
+
+/// What each agent's conversation is called, by tab.
+#[tauri::command]
+pub async fn chat_titles(b: State<'_, Backend>) -> Res<HashMap<String, String>> {
+    let (projects, _) = b.load()?;
+    let tabs = projects.iter().flat_map(|p| &p.folders).flat_map(|f| &f.workspaces).flat_map(|w| &w.tabs);
+    let ids: Vec<String> = tabs.filter(|t| agent_of(t).is_some()).map(|t| t.id.clone()).collect();
+    let mut files = vec![];
+    for id in ids {
+        if let Some((agent, file)) = locate(&b, &id)? {
+            files.push((id, agent, file));
+        }
+    }
+    let read = move || files.into_iter().filter_map(|(id, agent, file)| Some((id, title_of(agent, &file)?))).collect();
+    tauri::async_runtime::spawn_blocking(read).await.map_err(err)
+}
+
 /// The model new sessions of `agent` start with, if the user set one.
 #[tauri::command]
 pub fn chat_default_model(agent: Option<String>) -> Option<String> {
@@ -648,6 +727,24 @@ mod tests {
     }
 
     #[test]
+    fn titles() {
+        let f = std::env::temp_dir().join(format!("deck-title-{}.jsonl", std::process::id()));
+        let ai = |t: &str| format!("{}\n", json!({"type":"ai-title","aiTitle":t}));
+        // The title is a few steps back, before long lines.
+        let pad = format!("{}\n", json!({"type":"user","x":"y".repeat(700_000)})).repeat(4);
+        std::fs::write(&f, format!("{}{}{pad}", ai("Old"), ai("New"))).unwrap();
+        assert_eq!(claude_title(&f).unwrap().as_deref(), Some("New"));
+        std::fs::write(&f, format!("{}\n{}", json!({"type":"custom-title","customTitle":"Mine"}), ai("New"))).unwrap();
+        assert_eq!(claude_title(&f).unwrap().as_deref(), Some("Mine"));
+        std::fs::write(&f, "{}\n").unwrap();
+        assert_eq!(claude_title(&f).unwrap(), None);
+        std::fs::remove_file(&f).unwrap();
+        let index = "{\"id\":\"a\",\"thread_name\":\"One\"}\n{\"id\":\"b\",\"thread_name\":\"Two\"}\n{\"id\":\"a\",\"thread_name\":\"One, again\"}\n";
+        assert_eq!(codex_title(index, "a").as_deref(), Some("One, again"));
+        assert_eq!(codex_title(index, "c"), None);
+    }
+
+    #[test]
     fn codex_messages() {
         let lines = [
             r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
@@ -710,7 +807,7 @@ mod tests {
         }
         let odd = p.items.iter().filter(|i| i.k == "user" && i.text.starts_with('<')).count();
         let c = p.cursor.unwrap();
-        println!("{:?}", p.seen);
+        println!("{:?} title={:?}", p.seen, title_of(agent, &f).map(|t| t.chars().count()));
         println!("{n:?} odd={odd} read={}KB of {}KB in {:?}", (c.end - c.start) / 1024, c.end / 1024, at.elapsed());
     }
 }

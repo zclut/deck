@@ -54,6 +54,10 @@
     "externalBin": [
       "binaries/deck-cli"
     ],
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
     "category": "DeveloperTool",
     "shortDescription": "Agent terminal for your projects"
   }

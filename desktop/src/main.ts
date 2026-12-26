@@ -24,6 +24,7 @@ import { syncLang, t, translateStatic } from "./i18n";
 import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
 import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
 import "./chat.css";
+import { agentNews, initNotify } from "./notify";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
 // In development, page errors go to the terminal running `cargo tauri dev`.
@@ -385,7 +386,8 @@ function renderTree() {
     const box = el("div", "project");
     const head = el("div", "row project-name");
     const folded = collapsed.has(p.name);
-    head.append(el("span", "chev", folded ? "▸" : "▾"));
+    head.append(chevron(!folded));
+    head.setAttribute("aria-expanded", String(!folded));
     if (p.icon || p.color) head.append(projectIcon(p.icon, p.color));
     const label = el("span", "grow", p.name);
     if (p.color) label.style.color = p.color;
@@ -411,9 +413,7 @@ function renderTree() {
     const waiting = p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((t) => agentOf(t) === "waiting")));
     if (waiting) head.append(el("span", "dot waiting"));
     head.onclick = () => {
-      folded ? collapsed.delete(p.name) : collapsed.add(p.name);
-      localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
-      renderTree();
+      fold(p.name, !folded);
     };
     dragSort(head, box, root, async () => {
       try {
@@ -428,7 +428,11 @@ function renderTree() {
     if (!folded) {
       for (const f of p.folders) {
         const fr = el("div", "row folder");
-        fr.append(el("span", "ico", "▤"), el("span", "grow", f.name));
+        const key = `${p.name}\n${f.path}`;
+        const shut = !only && collapsed.has(key);
+        fr.append(chevron(!shut), el("span", "grow", f.name));
+        fr.setAttribute("aria-expanded", String(!shut));
+        fr.onclick = () => fold(key, !shut);
         const nw = el("button", "row-btn", "+");
         nw.title = t("New workspace (branch) in this folder", "Nuevo workspace (rama) en esta carpeta");
         nw.onclick = (e) => {
@@ -443,6 +447,7 @@ function renderTree() {
         };
         fr.title = f.path;
         if (!only) box.append(fr);
+        if (shut) continue;
         for (const w of f.workspaces) {
           const r = el("div", "row ws" + (w.path === activeWs ? " sel" : "") + (w.missing ? " missing" : ""));
           r.title = w.path;
@@ -451,7 +456,7 @@ function renderTree() {
           const states = running.map(agentOf);
           if (states.includes("waiting")) r.append(el("span", "dot waiting"));
           else if (states.includes("working")) r.append(el("span", "dot working"));
-          else if (running.length) r.append(el("span", "muted", String(running.length)));
+          r.append(...portChips(w.path));
           r.onclick = () => selectWs(w.path);
           r.append(moreBtn((x, y) => wsMenu(x, y, f.path, w)));
           r.oncontextmenu = (e) => {
@@ -459,12 +464,8 @@ function renderTree() {
             wsMenu(e.clientX, e.clientY, f.path, w);
           };
           box.append(r);
-          // Every workspace with a console open shows its tabs, the open one too.
-          if (running.length) {
-            const line = el("div", "tabline");
-            for (const t of running) line.append(icon(t.kind));
-            box.append(line);
-          }
+          // Every workspace with a console open shows them, the open one too.
+          if (running.length) box.append(consoles(w, running));
         }
       }
     }
@@ -475,6 +476,127 @@ function renderTree() {
     empty.onclick = () => addProject();
     root.append(empty);
   }
+}
+
+/// An arrow that points down when what it heads is open.
+function chevron(open: boolean): HTMLElement {
+  const c = el("span", "chev" + (open ? " open" : ""));
+  c.innerHTML = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+  return c;
+}
+
+/// Close or open a project (its name) or a folder ("project\npath").
+function fold(key: string, shut: boolean) {
+  shut ? collapsed.add(key) : collapsed.delete(key);
+  localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+  renderTree();
+}
+
+/// Everything closed, or everything open when it already is.
+function foldAll() {
+  const names = tree.projects.map((p) => p.name);
+  const shut = !names.every((n) => collapsed.has(n));
+  collapsed.clear();
+  if (shut) names.forEach((n) => collapsed.add(n));
+  localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+  renderTree();
+}
+
+/// Workspaces whose consoles are listed one by one.
+const listed = new Set<string>(JSON.parse(localStorage.getItem("consolesOpen") || "[]"));
+
+/// A workspace's consoles in a line (state, first one, how many more) that
+/// opens into the list of them.
+function consoles(w: WsInfo, running: TabInfo[]): HTMLElement {
+  const open = listed.has(w.path);
+  const card = el("div", "tcard" + (open ? " open" : ""));
+  const head = el("button", "tc-head");
+  head.setAttribute("aria-expanded", String(open));
+  // Agents first: they are what is waited for.
+  const sorted = [...running].sort((a, b) => Number(!!agentOf(b)) - Number(!!agentOf(a)));
+  const states = running.map(agentOf);
+  const state = states.includes("waiting") ? "waiting" : states.includes("working") ? "working" : "ok";
+  const SVG = {
+    ok: `<circle cx="8" cy="8" r="6.2"/><path d="m5.4 8.2 1.8 1.8 3.4-3.8"/>`,
+    working: `<path d="M8 1.8a6.2 6.2 0 1 1-6.2 6.2"/>`,
+    waiting: `<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.8M8 11v.1"/>`,
+  };
+  const st = el("span", `tc-state ${state}`);
+  st.title = { ok: t("Nothing pending", "Nada pendiente"), working: t("Working", "Trabajando"), waiting: t("Needs you", "Te necesita") }[state];
+  st.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SVG[state]}</svg>`;
+  head.append(st, icon(sorted[0].kind));
+  if (open) head.append(el("span", "grow", running.length === 1 ? t("1 console", "1 consola") : t(`${running.length} consoles`, `${running.length} consolas`)));
+  else {
+    if (running.length > 1) head.append(el("span", "tc-more", `+${running.length - 1}`));
+    head.append(el("span", "grow tc-one", sorted[0].name === tabTitle(sorted[0]) ? "" : tabTitle(sorted[0])));
+  }
+  head.append(chevron(open));
+  head.title = running.map(tabTitle).join("\n");
+  head.onclick = () => {
+    open ? listed.delete(w.path) : listed.add(w.path);
+    localStorage.setItem("consolesOpen", JSON.stringify([...listed]));
+    renderTree();
+  };
+  card.append(head);
+  if (open) {
+    for (const x of running) {
+      const r = el("button", "tc-tab" + (x.id === activeTab && w.path === activeWs && !activePage ? " on" : ""));
+      r.title = tabTitle(x);
+      r.append(icon(x.kind), el("span", "grow", tabTitle(x)), dotFor(x));
+      r.onclick = () => {
+        selectWs(w.path);
+        showTab(x.id);
+        renderTree();
+      };
+      card.append(r);
+    }
+  }
+  return card;
+}
+
+// ── what the agents' conversations are called ───────────────────────────
+
+let titles: Record<string, string> = {};
+
+/// A tab's name: its conversation's, unless it has one of its own (a bot).
+function tabTitle(x: TabInfo): string {
+  const plain = !!x.chat && new RegExp(`^${x.chat}( \\d+)?$`, "i").test(x.name);
+  return (plain && titles[x.id]) || x.name;
+}
+
+async function loadTitles() {
+  const now = await invoke<Record<string, string>>("chat_titles").catch(() => titles);
+  if (JSON.stringify(now) === JSON.stringify(titles)) return;
+  titles = now ?? {};
+  renderTree();
+  renderTabs();
+}
+
+// ── ports in use ────────────────────────────────────────────────────────
+
+interface Port { ws: string; port: number; program: string }
+let ports: Port[] = [];
+
+async function loadPorts() {
+  const now = await invoke<Port[]>("ports_list").catch(() => ports);
+  if (JSON.stringify(now) === JSON.stringify(ports)) return;
+  ports = now ?? [];
+  renderTree();
+}
+
+/// ":3000" beside the branch that has it open; more of them, in a menu.
+function portChips(ws: string): HTMLElement[] {
+  const mine = ports.filter((p) => p.ws === ws);
+  if (!mine.length) return [];
+  const go = (p: Port) => openUrl(`http://localhost:${p.port}`);
+  const b = el("button", "port", `:${mine[0].port}` + (mine.length > 1 ? ` +${mine.length - 1}` : ""));
+  b.title = mine.map((p) => `localhost:${p.port} · ${p.program}`).join("\n");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (mine.length === 1) return go(mine[0]);
+    popMenu(e.clientX, e.clientY, mine.map((p) => [`:${p.port}  ${p.program}`, () => go(p)]));
+  };
+  return [b];
 }
 
 /// The "⋯" of a sidebar row; `open` gets where to show its menu.
@@ -611,7 +733,11 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
   popMenu(x, y, [
     [t("Rename", "Renombrar"), () => renameInline(row, p.name, async (name) => {
       await invoke("project_rename", { index: pi, name });
-      if (collapsed.delete(p.name)) collapsed.add(name);
+      for (const k of [...collapsed]) {
+        if (k !== p.name && !k.startsWith(`${p.name}\n`)) continue;
+        collapsed.delete(k);
+        collapsed.add(name + k.slice(p.name.length));
+      }
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     })],
     [t("Icon and color…", "Icono y color…"), () => styleMenu(x, y, pi)],
@@ -754,13 +880,14 @@ function renderTabs() {
   if (!activeTab && tabs.length) activeTab = tabs[Math.min(w!.activeTab, tabs.length - 1)].id;
   tabs.forEach((t, i) => {
     const b = el("div", "tab" + (t.id === activeTab && !diffActive() ? " on" : ""));
-    b.title = `${t.name}  ⌘${i + 1}`;
+    const title = tabTitle(t);
+    b.title = title === t.name ? `${t.name}  ⌘${i + 1}` : `${title}\n${t.name}  ⌘${i + 1}`;
     const x = el("span", "x", "✕");
     x.onclick = (e) => {
       e.stopPropagation();
       closeTab(t.id);
     };
-    b.append(icon(t.kind), el("span", "", t.name), dotFor(t), x);
+    b.append(icon(t.kind), el("span", "nm", title), dotFor(t), x);
     b.onclick = () => showTab(t.id);
     middleClose(b, () => closeTab(t.id));
     dragTab(b, t.id);
@@ -1054,6 +1181,8 @@ async function loadCommands() {
 function drawFirstCommand() {
   const c = commands[0];
   $("cmd-first").hidden = !c;
+  // Its arrow has "New command…".
+  $("cmd-btn").hidden = !!c;
   if (!c) return;
   const b = $("cmd-run");
   b.replaceChildren(el("span", "play", "▶"), el("span", "nm", c.name));
@@ -2344,7 +2473,33 @@ listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e)
 });
 listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
+listen<string>("notification-open", (e) => {
+  const at = findTab(e.payload);
+  if (!at) return;
+  selectWs(at.w.path);
+  showTab(at.t.id);
+  renderTree();
+});
+initNotify(toast);
+$("fold-all").onclick = foldAll;
+setInterval(() => {
+  if (document.hidden) return;
+  loadPorts();
+  loadTitles();
+}, 5000);
+setTimeout(() => {
+  loadPorts();
+  loadTitles();
+}, 800);
 listen<{ id: string; state: AgentState }>("agent", (e) => {
+  const at = findTab(e.payload.id);
+  if (at) {
+    const looking = document.hasFocus() && !activePage && !diffActive() && activeTab === at.t.id;
+    const agent = at.t.chat === "codex" ? "Codex" : at.t.chat === "claude" ? "Claude" : at.t.name;
+    const title = tabTitle(at.t);
+    agentNews(at.t.id, agentOf(at.t), e.payload.state, looking, { agent, title: title === at.t.name && at.t.chat ? (/^(claude|codex)( \d+)?$/i.test(title) ? "" : title) : title, place: `${at.p.name} · ${at.w.branch || at.w.name}` });
+  }
+  if (e.payload.state === "done") setTimeout(loadTitles, 800);
   agents.set(e.payload.id, e.payload.state);
   chatState(e.payload.id, e.payload.state);
   renderTree();
