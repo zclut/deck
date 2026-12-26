@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use deck::config;
 use deck::i18n::tr;
 use deck::model::Project;
 use deck::state;
 use deck::trf;
+use serde::Deserialize;
 use serde_json::Value;
 use tauri::State;
 
@@ -38,7 +40,7 @@ pub fn project_add(b: State<Backend>, path: PathBuf, name: Option<String>) -> Re
     let (mut projects, _) = b.load()?;
     let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| name_of(&folder.repo_path));
     let ws = folder.workspaces[0].path.display().to_string();
-    projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false, icon: None, color: None });
+    projects.push(Project { name, folders: vec![folder], selected: 0, collapsed: false, icon: None, color: None, group: None });
     let active = projects.len() - 1;
     b.save(&projects, active)?;
     Ok(ws)
@@ -99,7 +101,15 @@ pub fn project_rename(b: State<Backend>, index: usize, name: String) -> Res<()> 
         return Err(tr("the name can't be empty", "el nombre no puede estar vacío").into());
     }
     let (mut projects, active) = b.load()?;
-    projects.get_mut(index).ok_or(tr("project not found", "proyecto no encontrado"))?.name = name.to_string();
+    let p = projects.get_mut(index).ok_or(tr("project not found", "proyecto no encontrado"))?;
+    let old = std::mem::replace(&mut p.name, name.to_string());
+    // Its commands name it.
+    let mine = config::Scope::Project(old.clone());
+    if !projects.iter().any(|p| p.name == old) && config::load(&b.config_dir).0.commands.iter().any(|c| c.scope() == mine) {
+        let to = config::Scope::Project(name.to_string());
+        config::change_commands(&b.config_dir, |c| if c.scope() == mine { config::Change::Move(to.clone()) } else { config::Change::Keep })
+            .map_err(err)?;
+    }
     b.save(&projects, active)
 }
 
@@ -144,28 +154,37 @@ pub fn project_remove(b: State<Backend>, index: usize) -> Res<()> {
     b.save(&projects, active)
 }
 
-/// Move the project at `index` (called `name`) to position `to`.
+/// A project in the order wanted: where it is now, its name, its group.
+#[derive(Debug, Deserialize)]
+pub struct Place {
+    index: usize,
+    name: String,
+    group: Option<String>,
+}
+
+/// Put every project in this order and in these groups.
 #[tauri::command]
-pub fn project_move(b: State<Backend>, index: usize, name: String, to: usize) -> Res<()> {
-    let (mut projects, active) = b.load()?;
+pub fn projects_arrange(b: State<Backend>, places: Vec<Place>) -> Res<()> {
+    let (projects, active) = b.load()?;
     // The list may have changed while it was dragged.
-    if projects.get(index).is_none_or(|p| p.name != name) {
-        return Err(tr("project not found", "proyecto no encontrado").into());
-    }
-    let active = move_item(&mut projects, index, to, active);
+    let (projects, active) =
+        arrange(projects, active, places).ok_or(tr("the projects have changed: try again", "los proyectos han cambiado: prueba otra vez"))?;
     b.save(&projects, active)
 }
 
-/// Move `list[from]` to `to`; returns where `active` ends up.
-fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize, active: usize) -> usize {
-    let item = list.remove(from);
-    let to = to.min(list.len());
-    list.insert(to, item);
-    if active == from {
-        return to;
+fn arrange(projects: Vec<Project>, active: usize, places: Vec<Place>) -> Option<(Vec<Project>, usize)> {
+    if places.len() != projects.len() {
+        return None;
     }
-    let active = if active > from { active - 1 } else { active };
-    if active >= to { active + 1 } else { active }
+    let mut old: Vec<Option<Project>> = projects.into_iter().map(Some).collect();
+    let now = places.iter().position(|p| p.index == active)?;
+    let mut out = vec![];
+    for p in places {
+        let mut project = old.get_mut(p.index)?.take().filter(|x| x.name == p.name)?;
+        project.group = p.group.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+        out.push(project);
+    }
+    Some((out, now))
 }
 
 /// Rename folder `folder` of project `project` (only its name in deck).
@@ -250,16 +269,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_keeps_the_active_one() {
-        for from in 0..4 {
-            for to in 0..5 {
-                for active in 0..4 {
-                    let mut l = vec!['a', 'b', 'c', 'd'];
-                    let (moved, shown) = (l[from], l[active]);
-                    let now = move_item(&mut l, from, to, active);
-                    assert_eq!((l[to.min(3)], l[now], l.len()), (moved, shown, 4));
-                }
-            }
-        }
+    fn arranging() {
+        let all = || ["a", "b", "c"].map(|n| Project { name: n.into(), folders: vec![], selected: 0, collapsed: false, icon: None, color: None, group: None }).to_vec();
+        let at = |l: &[(usize, &str, &str)]| l.iter().map(|(i, n, g)| Place { index: *i, name: n.to_string(), group: Some(g.to_string()) }).collect();
+        let (l, active) = arrange(all(), 0, at(&[(2, "c", " "), (0, "a", "Work"), (1, "b", "Work")])).unwrap();
+        assert_eq!(l.iter().map(|p| (p.name.as_str(), p.group.as_deref())).collect::<Vec<_>>(), [("c", None), ("a", Some("Work")), ("b", Some("Work"))]);
+        assert_eq!(active, 1);
+        // One missing, twice the same, or another one there now.
+        assert!(arrange(all(), 0, at(&[(0, "a", "")])).is_none());
+        assert!(arrange(all(), 0, at(&[(0, "a", ""), (0, "a", ""), (1, "b", "")])).is_none());
+        assert!(arrange(all(), 0, at(&[(0, "a", ""), (2, "b", ""), (1, "c", "")])).is_none());
     }
 }

@@ -71,7 +71,7 @@ usage = true
 # name = "ollama"
 # run = "ollama run qwen2.5-coder"
 
-# Saved commands (c). Without `project` they apply to every project.
+# Saved commands (c). Without `project` or `folder` they apply to every project.
 # Commands for one repo go in <repo>/.deck.toml with the same format.
 # [[command]]
 # name = "lazygit"
@@ -172,9 +172,51 @@ pub struct CommandCfg {
     pub run: String,
     /// Only for the project with this name.
     pub project: Option<String>,
+    /// Only for this folder of a project (its repository) and its branches.
+    pub folder: Option<PathBuf>,
     pub key: Option<char>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+impl CommandCfg {
+    pub fn scope(&self) -> Scope {
+        match (&self.folder, &self.project) {
+            (Some(f), _) => Scope::Folder(f.clone()),
+            (None, Some(p)) => Scope::Project(p.clone()),
+            (None, None) => Scope::All,
+        }
+    }
+}
+
+/// Where a command of config.toml can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Project(String),
+    Folder(PathBuf),
+}
+
+impl Scope {
+    /// Its line in the `[[command]]`.
+    fn line(&self) -> String {
+        match self {
+            Scope::All => String::new(),
+            Scope::Project(p) => format!("project = {}\n", quoted(p)),
+            Scope::Folder(f) => format!("folder = {}\n", quoted(&f.to_string_lossy())),
+        }
+    }
+}
+
+fn quoted(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+/// What to do with a saved command.
+pub enum Change {
+    Keep,
+    Remove,
+    Move(Scope),
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +231,7 @@ struct RepoFile {
 pub enum Origin {
     Global,
     Project,
+    Folder,
     Repo,
 }
 
@@ -400,7 +443,7 @@ pub fn detected_templates() -> Vec<Template> {
     agents::templates()
 }
 
-/// Commands visible for a workspace: global, then the project's, then the
+/// Commands visible for a workspace: the ones of config.toml, then the
 /// repo's `.deck.toml`. Problems reading `.deck.toml` come back as a message.
 pub fn commands_for(cfg: &Config, project: &str, repo: &Path) -> (Vec<SavedCommand>, Option<String>) {
     let conv = |c: &CommandCfg, origin| SavedCommand {
@@ -413,10 +456,10 @@ pub fn commands_for(cfg: &Config, project: &str, repo: &Path) -> (Vec<SavedComma
     let mut out: Vec<SavedCommand> = cfg
         .commands
         .iter()
-        .filter_map(|c| match &c.project {
-            None => Some(conv(c, Origin::Global)),
-            Some(p) if p == project => Some(conv(c, Origin::Project)),
-            Some(_) => None,
+        .filter_map(|c| match c.scope() {
+            Scope::All => Some(conv(c, Origin::Global)),
+            Scope::Project(p) => (p == project).then(|| conv(c, Origin::Project)),
+            Scope::Folder(f) => (crate::state::expand_home(&f) == crate::state::expand_home(repo)).then(|| conv(c, Origin::Folder)),
         })
         .collect();
     let mut warning = None;
@@ -433,18 +476,75 @@ pub fn commands_for(cfg: &Config, project: &str, repo: &Path) -> (Vec<SavedComma
 }
 
 /// Append a `[[command]]` to `config.toml`, keeping the user's text intact.
-pub fn append_command(dir: &Path, name: &str, run: &str) -> Result<PathBuf> {
+pub fn append_command(dir: &Path, name: &str, run: &str, scope: &Scope) -> Result<PathBuf> {
     let path = dir.join("config.toml");
     let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
-    text.push_str(&format!("\n[[command]]\nname = {}\nrun = {}\n", q(name), q(run)));
+    text.push_str(&format!("\n[[command]]\nname = {}\nrun = {}\n{}", quoted(name), quoted(run), scope.line()));
     parse(&text).context(tr("the resulting config is not valid", "el config resultante no es válido"))?;
     std::fs::create_dir_all(dir)?;
     std::fs::write(&path, text)?;
     Ok(path)
+}
+
+/// Remove commands of `config.toml` or change where they apply, leaving the
+/// rest of the user's text as it is. Nothing is written unless the result
+/// reads exactly as wanted.
+pub fn change_commands(dir: &Path, change: impl Fn(&CommandCfg) -> Change) -> Result<()> {
+    let path = dir.join("config.toml");
+    let text = std::fs::read_to_string(&path)?;
+    let old = parse(&text)?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let starts: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].trim_start().starts_with("[[command]]")).collect();
+    let by_hand = || tr("config.toml can't be changed from here: edit it by hand", "config.toml no se puede cambiar desde aquí: edítalo a mano");
+    if starts.len() != old.commands.len() {
+        bail!(by_hand());
+    }
+    let (mut out, mut want, mut from) = (String::new(), vec![], 0);
+    for (c, &start) in old.commands.iter().zip(&starts) {
+        let next = |l: &str| l.trim_start().starts_with('[') && !l.trim_start().starts_with("[command.");
+        let mut end = (start + 1..lines.len()).find(|i| next(lines[*i])).unwrap_or(lines.len());
+        // The comments before the next entry are about that one.
+        while end > start + 1 && (lines[end - 1].trim().is_empty() || lines[end - 1].trim_start().starts_with('#')) {
+            end -= 1;
+        }
+        match change(c) {
+            Change::Keep => {
+                want.push(c.clone());
+                continue;
+            }
+            Change::Remove => out.extend(lines[from..start].iter().copied()),
+            Change::Move(scope) => {
+                out.extend(lines[from..=start].iter().copied());
+                out.push_str(&scope.line());
+                let mut own = true;
+                for l in &lines[start + 1..end] {
+                    own &= !l.trim_start().starts_with('[');
+                    let key = l.split('=').next().unwrap_or_default().trim();
+                    if !(own && (key == "project" || key == "folder")) {
+                        out.push_str(l);
+                    }
+                }
+                let (project, folder) = match scope {
+                    Scope::All => (None, None),
+                    Scope::Project(p) => (Some(p), None),
+                    Scope::Folder(f) => (None, Some(f)),
+                };
+                want.push(CommandCfg { project, folder, ..c.clone() });
+            }
+        }
+        from = end;
+    }
+    out.extend(lines[from..].iter().copied());
+    if parse(&out).ok() != Some(Config { commands: want, ..old }) {
+        bail!(by_hand());
+    }
+    let tmp = dir.join("config.toml.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -576,10 +676,38 @@ mod tests {
     }
 
     #[test]
+    fn commands_by_folder_and_changes() {
+        let d = TempDir::new();
+        let file = d.0.join("config.toml");
+        let text = "mouse = false # mine\n\n# first\n[[command]]\nname = \"a\"\nrun = \"x\"\nproject = \"shop\"\n[command.env]\nproject = \"kept\"\n\n# second\n[[command]]\nname = \"b\"\nrun = \"y\"\n\n[[template]]\nname = \"t\"\ncommand = \"t\"\n";
+        std::fs::write(&file, text).unwrap();
+        append_command(&d.0, "c", "z", &Scope::Folder("/r/web".into())).unwrap();
+        let names = |project: &str, repo: &str| {
+            let cfg = load(&d.0).0;
+            commands_for(&cfg, project, Path::new(repo)).0.into_iter().map(|c| (c.name, c.origin)).collect::<Vec<_>>()
+        };
+        assert_eq!(names("shop", "/r/web"), [("a".into(), Origin::Project), ("b".into(), Origin::Global), ("c".into(), Origin::Folder)]);
+        assert_eq!(names("blog", "/r/api"), [("b".to_string(), Origin::Global)]);
+        // To a folder: its environment and every comment stay.
+        change_commands(&d.0, |c| if c.name == "a" { Change::Move(Scope::Folder("/r/api".into())) } else { Change::Keep }).unwrap();
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert!(now.contains("# first\n[[command]]\nfolder = \"/r/api\"\nname = \"a\"\nrun = \"x\"\n[command.env]\nproject = \"kept\"\n\n# second\n"), "{now}");
+        change_commands(&d.0, |c| if c.name == "a" { Change::Remove } else { Change::Move(Scope::Project("p".into())) }).unwrap();
+        assert_eq!(names("p", "/r/web"), [("b".to_string(), Origin::Project), ("c".into(), Origin::Project)]);
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert!(now.starts_with("mouse = false # mine\n") && now.contains("# second\n") && now.contains("[[template]]"), "{now}");
+        // What looks like an entry inside a text is not one.
+        let odd = "[[command]]\nname = \"a\"\nrun = \"\"\"\n[[command]]\n\"\"\"\n";
+        std::fs::write(&file, odd).unwrap();
+        assert!(change_commands(&d.0, |_| Change::Remove).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), odd);
+    }
+
+    #[test]
     fn append_command_keeps_text_and_escapes() {
         let d = TempDir::new();
         std::fs::write(d.0.join("config.toml"), "# mío\nprefix = \"ctrl+b\"").unwrap();
-        append_command(&d.0, "dev \"web\"", "pnpm dev --port 3000").unwrap();
+        append_command(&d.0, "dev \"web\"", "pnpm dev --port 3000", &Scope::All).unwrap();
         let text = std::fs::read_to_string(d.0.join("config.toml")).unwrap();
         assert!(text.starts_with("# mío\nprefix = \"ctrl+b\"\n"));
         let c = parse(&text).unwrap();

@@ -262,6 +262,7 @@ fn tree(b: State<Backend>) -> Res<Value> {
                 "collapsed": p.collapsed,
                 "icon": p.icon,
                 "color": p.color,
+                "group": p.group,
                 "folders": p.folders.iter().map(|f| json!({
                     "name": f.name,
                     "path": f.repo_path,
@@ -839,11 +840,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove, projects::project_move,
+            projects::pick_folder, projects::project_add, projects::folder_add, projects::workspace_create, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,
-            commands::commands_list, commands::command_add, commands::command_tab,
+            commands::commands_list, commands::command_add, commands::command_change, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
             editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model, chat::chat_titles, ports::ports_list,

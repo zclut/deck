@@ -31,6 +31,8 @@ export interface ChatHost {
   dir(id: string): string;
   links: PreviewHost;
   toast(e: unknown): void;
+  /// Go to its tab.
+  open(id: string): void;
   /// The view changed: draw the tab again.
   changed(): void;
 }
@@ -81,7 +83,7 @@ const sizes: Record<string, number> = JSON.parse(localStorage.getItem("ctxSizes"
 const chats = new Map<string, Chat>();
 let shown: Chat | null = null;
 
-class Chat {
+export class Chat {
   root = el("div", "chat");
   scroll = el("div", "ch-scroll");
   more = el("button", "ch-more", t("Show earlier messages", "Ver mensajes anteriores"));
@@ -104,6 +106,7 @@ class Chat {
   card = el("div", "ch-ask");
   box = el("div", "ch-box");
   opts = el("div", "ch-opts");
+  foot = el("div", "ch-foot");
   model: string | null = null;
   effort: string | null = null;
   context: Context | null = null;
@@ -145,15 +148,14 @@ class Chat {
     this.sendB.onclick = () => (this.working() && !this.input.value.trim() ? this.stop() : this.send());
     this.peekB.title = t("Show the console under the chat", "Mostrar la consola debajo del chat");
     this.peekB.textContent = "›_";
-    this.peekB.onclick = () => this.setPeek(!this.peek);
+    this.peekB.onclick = () => this.console_();
     this.box.append(this.input, this.peekB, this.sendB);
     this.card.hidden = true;
     this.card.tabIndex = -1;
     this.card.onkeydown = (e) => this.key(e);
-    const foot = el("div", "ch-foot");
-    foot.append(this.card, this.box, this.opts);
+    this.foot.append(this.card, this.box, this.opts);
     this.drawOpts();
-    this.root.append(this.scroll, foot);
+    this.root.append(this.scroll, this.foot);
     this.draw();
   }
 
@@ -226,6 +228,11 @@ class Chat {
     tm.box.style.transform = down > 0 ? `translateY(${down}px)` : "";
   }
 
+  /// The button for the console: from another page, its tab.
+  console_() {
+    shown === this ? this.setPeek(!this.peek) : host.open(this.id);
+  }
+
   setPeek(on: boolean) {
     if (this.peek === on) return;
     this.peek = on;
@@ -281,7 +288,7 @@ class Chat {
       esc.title = "⎋";
       esc.onclick = () => this.press("\x1b");
       const term = el("button", "", t("Answer in the console", "Responder en la consola"));
-      term.onclick = () => this.setPeek(!this.peek);
+      term.onclick = () => this.console_();
       row.append(esc, term);
       this.card.append(list, row);
     }
@@ -693,6 +700,14 @@ export function initChat(h: ChatHost) {
   }, 700);
 }
 
+/// A conversation whose question card and message box are used in another
+/// page, while its chat is not shown.
+export function chatParts(id: string): Chat {
+  let c = chats.get(id);
+  if (!c) chats.set(id, (c = new Chat(id)));
+  return c;
+}
+
 /// Show tab `id` as a chat over its console (null: none).
 export function showChat(id: string | null) {
   const a = area();
@@ -705,8 +720,11 @@ export function showChat(id: string | null) {
     shown = null;
     return;
   }
-  let c = chats.get(id);
-  if (!c) chats.set(id, (c = new Chat(id)));
+  const c = chatParts(id);
+  if (c.card.parentElement !== c.foot) {
+    c.foot.prepend(c.card, c.box);
+    c.box.hidden = !!c.menu;
+  }
   const back = shown !== c;
   shown = c;
   a.classList.toggle("peek", c.peek);

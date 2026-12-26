@@ -280,6 +280,7 @@ pub fn commands(f: &mut Frame, list: &[SavedCommand], selected: usize) {
         let origin = match c.origin {
             Origin::Global => "global",
             Origin::Project => crate::i18n::tr("project", "proyecto"),
+            Origin::Folder => crate::i18n::tr("folder", "carpeta"),
             Origin::Repo => ".deck.toml",
         };
         let left = vec![

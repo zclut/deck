@@ -16,6 +16,9 @@ pub struct Project {
     /// keeps them.
     pub icon: Option<String>,
     pub color: Option<String>,
+    /// The group ("Work", "Personal"…) it is listed under in the desktop
+    /// app; the TUI only keeps it.
+    pub group: Option<String>,
 }
 
 impl Project {

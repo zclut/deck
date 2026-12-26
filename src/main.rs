@@ -927,7 +927,7 @@ impl Ui {
                         self.app.say(w);
                     }
                 }
-                Effect::SaveCommand { name, run } => match config::append_command(&self.config_dir, &name, &run) {
+                Effect::SaveCommand { name, run } => match config::append_command(&self.config_dir, &name, &run, &config::Scope::All) {
                     Ok(path) => {
                         self.config = config::load(&self.config_dir).0;
                         self.app.say(trf!("“{name}” saved in {}; c to launch it", "“{name}” guardado en {}; c para lanzarlo", path.display()));

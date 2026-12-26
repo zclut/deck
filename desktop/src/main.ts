@@ -24,6 +24,8 @@ import { syncLang, t, translateStatic } from "./i18n";
 import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
 import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
 import "./chat.css";
+import { drawInbox, initInbox, renderInbox, type InboxAgent } from "./inbox";
+import "./inbox.css";
 import { agentNews, initNotify } from "./notify";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
@@ -75,7 +77,7 @@ interface WsInfo {
   tabs: TabInfo[];
 }
 interface FolderInfo { name: string; path: string; workspaces: WsInfo[] }
-interface ProjectInfo { name: string; icon?: string | null; color?: string | null; collapsed: boolean; folders: FolderInfo[] }
+interface ProjectInfo { name: string; icon?: string | null; color?: string | null; group?: string | null; collapsed: boolean; folders: FolderInfo[] }
 interface Tree { projects: ProjectInfo[]; active: number; templates: { label: string; kind: string }[] }
 interface Change { section: string; path: string; orig: string | null; mark: string; added: number | null; removed: number | null }
 
@@ -382,8 +384,9 @@ function renderTree() {
   if (renaming || sorting) return;
   const root = $("tree");
   root.replaceChildren();
-  tree.projects.forEach((p, pi) => {
+  const drawProject = (p: ProjectInfo, pi: number) => {
     const box = el("div", "project");
+    box.dataset.index = String(pi);
     const head = el("div", "row project-name");
     const folded = collapsed.has(p.name);
     head.append(chevron(!folded));
@@ -415,15 +418,7 @@ function renderTree() {
     head.onclick = () => {
       fold(p.name, !folded);
     };
-    dragSort(head, box, root, async () => {
-      try {
-        await invoke("project_move", { index: pi, name: p.name, to: [...root.children].indexOf(box) });
-      } catch (e) {
-        toast(e);
-      }
-      await reload();
-      renderTree();
-    });
+    dragSort(head, box, root, () => arrange(dropped(root)));
     box.append(head);
     if (!folded) {
       for (const f of p.folders) {
@@ -477,7 +472,11 @@ function renderTree() {
       }
     }
     root.append(box);
-  });
+  };
+  for (const [name, list] of grouped()) {
+    if (name) root.append(groupRow(name, list, root));
+    if (!name || !collapsed.has(groupKey(name))) list.forEach((pi) => drawProject(tree.projects[pi], pi));
+  }
   if (!tree.projects.length) {
     const empty = el("button", "lnav-new", t("+ New project", "+ Nuevo proyecto"));
     empty.onclick = () => addProject();
@@ -492,6 +491,132 @@ function chevron(open: boolean): HTMLElement {
   return c;
 }
 
+// ── groups of projects ("Work", "Personal"…) ────────────────────────────
+
+/// Its fold: no project's name starts like this.
+const groupKey = (name: string) => `\n${name}`;
+
+/// Projects (by index) as they are listed: the ones without a group first.
+function grouped(): Map<string, number[]> {
+  const all = new Map<string, number[]>([["", []]]);
+  tree.projects.forEach((p, i) => {
+    const g = p.group ?? "";
+    if (!all.has(g)) all.set(g, []);
+    all.get(g)!.push(i);
+  });
+  return all;
+}
+
+/// Save the order and the groups of every project.
+async function arrange(groups: Map<string, number[]>) {
+  const places = [...groups].flatMap(([group, list]) => list.map((index) => ({ index, name: tree.projects[index].name, group: group || null })));
+  try {
+    await invoke("projects_arrange", { places });
+  } catch (e) {
+    toast(e);
+  }
+  await reload();
+  renderTree();
+}
+
+/// The groups as the sidebar shows them after dragging something in it. A
+/// project belongs to the header above it.
+function dropped(root: HTMLElement): Map<string, number[]> {
+  const before = grouped();
+  const rows = [...root.children] as HTMLElement[];
+  const now = new Map<string, number[]>([["", []]]);
+  let at = "";
+  for (const r of rows) {
+    if (r.dataset.group) now.set((at = r.dataset.group), []);
+    else if (r.dataset.index) now.get(at)!.push(Number(r.dataset.index));
+  }
+  // Those in folded groups are not on screen.
+  const placed = new Set([...now.values()].flat());
+  for (const [g, list] of before) now.get(g)?.push(...list.filter((i) => !placed.has(i)));
+  return now;
+}
+
+/// The headers alone were moved: each one with its own projects.
+function groupsDropped(root: HTMLElement): Map<string, number[]> {
+  const before = grouped();
+  const names = ([...root.children] as HTMLElement[]).flatMap((r) => r.dataset.group ?? []);
+  return new Map(["", ...names].map((g) => [g, before.get(g) ?? []]));
+}
+
+function groupRow(name: string, list: number[], root: HTMLElement): HTMLElement {
+  const shut = collapsed.has(groupKey(name));
+  const r = el("div", "row group-name");
+  r.dataset.group = name;
+  r.setAttribute("aria-expanded", String(!shut));
+  r.append(chevron(!shut), el("span", "grow", name));
+  const tabs = list.flatMap((i) => tree.projects[i].folders.flatMap((f) => f.workspaces.flatMap((w) => w.tabs)));
+  if (shut && tabs.some((x) => agentOf(x) === "waiting")) r.append(el("span", "dot waiting"));
+  if (shut) r.append(el("span", "muted", String(list.length)));
+  const add = el("button", "row-btn", "+");
+  add.title = t(`New project in “${name}”`, `Nuevo proyecto en «${name}»`);
+  add.onclick = (e) => {
+    e.stopPropagation();
+    addProject(name);
+  };
+  const menu = (x: number, y: number) => popMenu(x, y, [
+    [t("Rename", "Renombrar"), () => renameGroup(name)],
+    [t("New project here…", "Nuevo proyecto aquí…"), () => addProject(name)],
+    null,
+    [t("Ungroup (keeps its projects)", "Deshacer grupo (conserva sus proyectos)"), () => {
+      const g = grouped();
+      g.set("", [...g.get("")!, ...(g.get(name) ?? [])]);
+      g.delete(name);
+      arrange(g);
+    }],
+  ]);
+  r.append(add, moreBtn(menu));
+  r.oncontextmenu = (e) => {
+    e.preventDefault();
+    menu(e.clientX, e.clientY);
+  };
+  r.onclick = () => fold(groupKey(name), !shut);
+  dragSort(r, r, root, () => arrange(groupsDropped(root)));
+  return r;
+}
+
+function renameGroup(name: string) {
+  const row = [...$("tree").children].find((x) => (x as HTMLElement).dataset.group === name) as HTMLElement | undefined;
+  if (!row) return;
+  renameInline(row, name, async (to) => {
+    const g = new Map<string, number[]>();
+    for (const [k, list] of grouped()) g.set(k === name ? to : k, [...(g.get(k === name ? to : k) ?? []), ...list]);
+    if (collapsed.delete(groupKey(name))) collapsed.add(groupKey(to));
+    localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+    await arrange(g);
+  });
+}
+
+/// Move project `pi` to the end of a group ("": none).
+async function putInGroup(pi: number, name: string) {
+  const g = grouped();
+  for (const [k, list] of g) g.set(k, list.filter((i) => i !== pi));
+  g.set(name, [...(g.get(name) ?? []), pi]);
+  collapsed.delete(groupKey(name));
+  await arrange(g);
+}
+
+function groupMenu(x: number, y: number, pi: number) {
+  const now = tree.projects[pi]?.group ?? "";
+  const names = [...grouped().keys()].filter(Boolean);
+  popMenu(x, y, [
+    ...names.map((n): [string, () => void] => [n === now ? `✓ ${n}` : n, () => n !== now && putInGroup(pi, n)]),
+    ...(names.length ? [null] : []),
+    [t("New group…", "Nuevo grupo…"), async () => {
+      const base = t("New group", "Nuevo grupo");
+      let name = base;
+      for (let i = 2; names.includes(name); i++) name = `${base} ${i}`;
+      await putInGroup(pi, name);
+      renameGroup(name);
+    }],
+    ...(now ? [[t("Without group", "Sin grupo"), () => putInGroup(pi, "")] as [string, () => void]] : []),
+  ]);
+}
+
 /// Close or open a project (its name) or a folder ("project\npath").
 function fold(key: string, shut: boolean) {
   shut ? collapsed.add(key) : collapsed.delete(key);
@@ -503,7 +628,8 @@ function fold(key: string, shut: boolean) {
 function foldAll() {
   const names = tree.projects.map((p) => p.name);
   const shut = !names.every((n) => collapsed.has(n));
-  collapsed.clear();
+  // The groups stay as they are.
+  for (const k of [...collapsed]) if (!k.startsWith("\n")) collapsed.delete(k);
   if (shut) names.forEach((n) => collapsed.add(n));
   localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
   renderTree();
@@ -774,6 +900,7 @@ function projectMenu(x: number, y: number, pi: number, row: HTMLElement) {
       localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     })],
     [t("Icon and color…", "Icono y color…"), () => styleMenu(x, y, pi)],
+    [t("Group…", "Grupo…"), () => groupMenu(x, y, pi)],
     null,
     [t("Add folder…", "Añadir carpeta…"), () => addFolder(pi)],
     [t("New workspace…", "Nuevo workspace…"), () => openNewWorkspace(p.folders[0]?.path)],
@@ -955,6 +1082,7 @@ function renderTabs() {
   const file = tabs.find((t) => t.id === activeTab)?.file;
   if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
+  agentsChanged();
 }
 
 /// Reorder terminal tabs by dragging them (with the mouse: HTML5 drag and
@@ -1173,12 +1301,13 @@ async function newTab(label: string) {
 
 // ── saved commands (config.toml's [[command]], shared with the TUI) ─────
 
-interface SavedCmd { name: string; run: string; origin: "global" | "project" | "repo" }
+interface SavedCmd { name: string; run: string; origin: Scope | "repo" }
+type Scope = "global" | "project" | "folder";
 
-async function runCommand(name: string) {
+async function runCommand({ name, origin }: Pick<SavedCmd, "name" | "origin">) {
   if (!activeWs) return;
   try {
-    const id = await invoke<string>("command_tab", { path: activeWs, name });
+    const id = await invoke<string>("command_tab", { path: activeWs, name, origin });
     activeTab = id;
     await reload();
     showTab(id);
@@ -1215,7 +1344,9 @@ async function loadCommands() {
   if (ws !== activeWs) return; // another one was opened meanwhile
   const order = getSetting<string[]>("commandOrder") ?? [];
   const at = (c: SavedCmd) => (order.indexOf(c.name) + order.length + 1) % (order.length + 1);
-  commands = list.map((c, i) => ({ c, i })).sort((x, y) => at(x.c) - at(y.c) || x.i - y.i).map((x) => x.c);
+  // Not ordered by hand yet: the closest to this branch first.
+  const near = (c: SavedCmd) => ["folder", "project", "repo", "global"].indexOf(c.origin);
+  commands = list.map((c, i) => ({ c, i })).sort((x, y) => at(x.c) - at(y.c) || near(x.c) - near(y.c) || x.i - y.i).map((x) => x.c);
   commandsWarning = warning;
   drawFirstCommand();
 }
@@ -1230,15 +1361,48 @@ function drawFirstCommand() {
   const b = $("cmd-run");
   b.replaceChildren(el("span", "play", "▶"), el("span", "nm", c.name));
   b.title = c.run;
-  b.onclick = () => runCommand(c.name);
+  b.onclick = () => runCommand(c);
 }
 
-async function saveCommandOrder(names: string[]) {
+async function saveCommandOrder(list: SavedCmd[]) {
+  commands = list;
+  drawFirstCommand();
+  const names = [...new Set(list.map((c) => c.name))];
   // Those of other projects keep their place, after these.
   const rest = (getSetting<string[]>("commandOrder") ?? []).filter((n) => !names.includes(n));
-  commands = names.map((n) => commands.find((c) => c.name === n)!);
-  drawFirstCommand();
   await setSetting("commandOrder", [...names, ...rest]).catch(toast);
+}
+
+/// Where a command can be used, as the active workspace sees it. A project's
+/// only folder is the project itself.
+function scopes(): [Scope, string][] {
+  const x = allWs().find((x) => x.w.path === activeWs);
+  if (!x) return [["global", t("All projects", "Todos los proyectos")]];
+  return [
+    ...(x.p.folders.length > 1 ? [["folder", t(`Folder ${x.f.name}`, `Carpeta ${x.f.name}`)] as [Scope, string]] : []),
+    ["project", t(`Project ${x.p.name}`, `Proyecto ${x.p.name}`)],
+    ["global", t("All projects", "Todos los proyectos")],
+  ];
+}
+
+/// The "⋯" of a saved command: where it applies, or remove it.
+function commandMenu(x: number, y: number, c: SavedCmd) {
+  const change = async (to: Scope | null) => {
+    try {
+      await invoke("command_change", { path: activeWs, name: c.name, origin: c.origin, to });
+    } catch (e) {
+      return toast(e);
+    }
+    await loadCommands();
+    if (to) commandsMenu($(commands.length ? "cmd-first" : "cmd-btn"));
+  };
+  popMenu(x, y, [
+    ...scopes().map(([s, name]): [string, () => void] => [s === c.origin ? `✓ ${name}` : name, () => s !== c.origin && change(s)]),
+    null,
+    [t("Delete…", "Borrar…"), async () => {
+      if (await confirmBox(t(`Delete the command “${c.name}” (${c.run})?`, `¿Borrar el comando «${c.name}» (${c.run})?`), t("Delete", "Borrar"))) change(null);
+    }, "danger"],
+  ]);
 }
 
 async function commandsMenu(anchor: HTMLElement) {
@@ -1246,20 +1410,21 @@ async function commandsMenu(anchor: HTMLElement) {
   const m = $("menu");
   await loadCommands();
   m.replaceChildren();
-  const ORIGIN = { global: "", project: t("project", "proyecto"), repo: ".deck.toml" };
+  const where = new Map<string, string>([...scopes(), ["repo", ".deck.toml"]]);
+  const rows = new Map<Element, SavedCmd>();
   const list = el("div", "cmd-list");
   for (const c of commands) {
     const it = el("div", "item");
     it.title = c.run;
-    it.dataset.name = c.name;
+    rows.set(it, c);
     it.append(el("span", "ico muted", "›"), el("span", "", c.name));
-    if (ORIGIN[c.origin]) it.append(el("span", "sub", ORIGIN[c.origin]));
-    it.append(el("span", "run", c.run));
+    it.append(el("span", "run", c.run), el("span", "sub", where.get(c.origin) ?? t("Folder", "Carpeta")));
+    if (c.origin !== "repo") it.append(moreBtn((x, y) => commandMenu(x, y, c)));
     it.onclick = () => {
       m.hidden = true;
-      runCommand(c.name);
+      runCommand(c);
     };
-    dragSort(it, it, list, () => saveCommandOrder([...list.children].map((x) => (x as HTMLElement).dataset.name!)));
+    dragSort(it, it, list, () => saveCommandOrder([...list.children].map((x) => rows.get(x)!)));
     list.append(it);
   }
   m.append(list);
@@ -1347,6 +1512,24 @@ function commandForm(anchor: HTMLElement) {
   const runRow = el("label", "", t("Command", "Comando"));
   runRow.append(shell, el("span", "cf-hint", t("Runs in your shell: pipes, aliases and && work.", "Se ejecuta con tu shell: pipes, alias y && funcionan.")));
 
+  // The project's, unless told otherwise.
+  let scope: Scope = activeWs ? "project" : "global";
+  const seg = el("div", "segc");
+  const pick = scopes().map(([s, label]) => {
+    const b = el("button", "", label);
+    b.title = label;
+    b.onclick = () => {
+      scope = s;
+      drawScope();
+    };
+    seg.append(b);
+    return [s, b] as const;
+  });
+  const drawScope = () => pick.forEach(([s, b]) => b.classList.toggle("on", s === scope));
+  drawScope();
+  const scopeRow = el("div", "cf-scope");
+  scopeRow.append(el("span", "", t("Available in", "Disponible en")), seg);
+
   const save = el("button", "primary") as HTMLButtonElement;
   save.append(t("Save and run", "Guardar y ejecutar"), el("kbd", "", "⏎"));
   const cancel = el("button", "");
@@ -1359,10 +1542,10 @@ function commandForm(anchor: HTMLElement) {
   const go = async (launch: boolean) => {
     if (save.disabled) return (name.value.trim() ? run : name).focus();
     try {
-      await invoke("command_add", { name: name.value, run: run.value });
+      await invoke("command_add", { path: activeWs, name: name.value, run: run.value, scope });
       m.hidden = true;
       await loadCommands();
-      if (launch) runCommand(name.value.trim());
+      if (launch) runCommand({ name: name.value.trim(), origin: scope });
     } catch (e) {
       toast(e);
     }
@@ -1381,7 +1564,7 @@ function commandForm(anchor: HTMLElement) {
   const foot = el("div", "cf-foot");
   foot.append(el("span", "grow", t("Saved in config.toml", "Guardado en config.toml")), cancel, only, save);
 
-  f.append(head, nameRow, runRow, foot);
+  f.append(head, nameRow, runRow, scopeRow, foot);
   m.append(f);
   placeMenu(m, anchor);
   name.focus();
@@ -2106,7 +2289,71 @@ initChat({
     toast,
   },
   toast,
+  open: goToTab,
   changed: () => showTerm(),
+});
+
+function goToTab(id: string) {
+  const at = findTab(id);
+  if (!at) return;
+  selectWs(at.w.path);
+  showTab(id);
+  renderTree();
+}
+
+// ── every agent in one page ─────────────────────────────────────────────
+
+/// Agents that finished and whose result was already looked at.
+const seen = new Set<string>(JSON.parse(localStorage.getItem("agentsSeen") || "[]"));
+
+function markSeen(ids: string[]) {
+  ids.forEach((id) => seen.add(id));
+  localStorage.setItem("agentsSeen", JSON.stringify([...seen].filter((id) => findTab(id))));
+  agentsChanged();
+}
+
+function inboxAgents(): InboxAgent[] {
+  return allWs().flatMap(({ p, w }) => w.tabs.filter((x) => x.chat && x.status === "running").map((x): InboxAgent => {
+    const s = agentOf(x) ?? "idle";
+    return { id: x.id, title: tabTitle(x), place: `${p.name} · ${w.branch || w.name}`, kind: x.kind, dir: w.path, state: s === "done" && seen.has(x.id) ? "idle" : s };
+  }));
+}
+
+/// Is the user looking at this tab right now?
+const lookingAt = (id: string) => document.hasFocus() && !activePage && !diffActive() && activeTab === id;
+
+/// The count in the left bar and the page itself.
+function agentsChanged() {
+  if (activeTab && lookingAt(activeTab) && !seen.has(activeTab)) {
+    const x = findTab(activeTab);
+    if (x && agentOf(x.t) === "done") return markSeen([activeTab]);
+  }
+  const all = inboxAgents();
+  const [wait, done] = ["waiting", "done"].map((s) => all.filter((a) => a.state === s).length);
+  const n = $("agents-n");
+  n.hidden = !wait && !done;
+  n.textContent = String(wait || done);
+  n.classList.toggle("wait", wait > 0);
+  n.title = wait ? t(`${wait} need you`, `${wait} te necesitan`) : t(`${done} finished`, `${done} han terminado`);
+  drawInbox();
+}
+window.addEventListener("focus", () => agentsChanged());
+
+initInbox({
+  agents: inboxAgents,
+  icon,
+  open: goToTab,
+  attach: (id) => {
+    const tm = termFor(id);
+    if (tm.attached) return;
+    tm.attached = true;
+    invoke("open_tab", { id, ...tm.size() }).catch((e) => {
+      tm.attached = false;
+      toast(e);
+    });
+  },
+  seen: markSeen,
+  links: { open: (abs) => invoke("open_file", { path: abs }).catch(toast), external: openUrl, toast },
 });
 $("view-chat").onclick = () => activeTab && setView(activeTab, "chat");
 $("view-term").onclick = () => activeTab && setView(activeTab, "terminal");
@@ -2208,13 +2455,15 @@ renderTasks();
 const tasksPane = $("tasks-pane");
 $("nav-search").onclick = () => openPalette();
 $("nav-auto").onclick = () => openPage("automations");
+$("nav-agents").onclick = () => openPage("agents");
 
-async function addProject() {
+async function addProject(group = "") {
   const path = await invoke<string | null>("pick_folder", { prompt: t("Folder of the new project", "Carpeta del nuevo proyecto") }).catch((e) => (toast(e), null));
   if (!path) return;
   try {
     const ws = await invoke<string>("project_add", { path, name: null });
     await reload();
+    if (group) await putInGroup(tree.projects.length - 1, group);
     selectWs(ws);
     toast(t(`Project “${path.split("/").pop()}” added`, `Proyecto «${path.split("/").pop()}» añadido`));
   } catch (e) {
@@ -2292,8 +2541,10 @@ drawSide();
 
 // ── pages in the main area (Ajustes) ────────────────────────────────────
 
+const ICON_AGENTS = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7.2A1.5 1.5 0 0 1 7.6 4.7h8.8a1.5 1.5 0 0 1 1.4 1.1L20 13v4.8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.800z"/><path d="M4 13h4.500l1.300 2.400h4.400L15.500 13H20"/></svg>`;
 const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLElement) => void }> = {
   settings: { title: t("Settings", "Ajustes"), icon: ICON.gear, render: (host) => renderSettings(host) },
+  agents: { title: t("Agents", "Agentes"), icon: ICON_AGENTS, render: (host) => renderInbox(host) },
   automations: {
     title: t("Automations", "Automatizaciones"),
     icon: ICON.clock,
@@ -2416,6 +2667,7 @@ const PANELS = t("Panels", "Paneles");
 registerAction({ id: "app.settings", label: t("Open settings", "Abrir ajustes"), group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
 registerAction({ id: "app.quickOpen", label: t("Open file by name", "Abrir fichero por nombre"), group: "General", keys: ["cmd+p"], run: () => openQuick() });
 registerAction({ id: "app.palette", label: t("Go to workspace or tab", "Ir a workspace o tab"), group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
+registerAction({ id: "app.agents", label: t("Agents that need you", "Agentes que te necesitan"), group: "General", keys: ["cmd+shift+a"], run: () => openPage("agents") });
 registerAction({ id: "ws.new", label: t("New workspace (branch)", "Nuevo workspace (rama)"), group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
 registerAction({ id: "tab.new", label: t("New tab", "Nueva tab"), group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
 registerAction({
@@ -2522,11 +2774,7 @@ listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e)
 listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
 listen<string>("notification-open", (e) => {
-  const at = findTab(e.payload);
-  if (!at) return;
-  selectWs(at.w.path);
-  showTab(at.t.id);
-  renderTree();
+  goToTab(e.payload);
 });
 initNotify(toast);
 $("fold-all").onclick = foldAll;
@@ -2542,12 +2790,13 @@ setTimeout(() => {
 listen<{ id: string; state: AgentState }>("agent", (e) => {
   const at = findTab(e.payload.id);
   if (at) {
-    const looking = document.hasFocus() && !activePage && !diffActive() && activeTab === at.t.id;
+    const looking = lookingAt(at.t.id);
     const agent = at.t.chat === "codex" ? "Codex" : at.t.chat === "claude" ? "Claude" : at.t.name;
     const title = tabTitle(at.t);
     agentNews(at.t.id, agentOf(at.t), e.payload.state, looking, { agent, title: title === at.t.name && at.t.chat ? (/^(claude|codex)( \d+)?$/i.test(title) ? "" : title) : title, place: `${at.p.name} · ${at.w.branch || at.w.name}` });
   }
   if (e.payload.state === "done") setTimeout(loadTitles, 800);
+  if (e.payload.state !== "done" || (at && agentOf(at.t) !== "done")) seen.delete(e.payload.id);
   agents.set(e.payload.id, e.payload.state);
   chatState(e.payload.id, e.payload.state);
   renderTree();
