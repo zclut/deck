@@ -83,7 +83,10 @@ function askConflict(names: string[], into: string): Promise<OnConflict | null> 
     window.addEventListener("keydown", key, true);
     box.append(row);
     wrap.append(box);
-    wrap.onmousedown = (e) => e.target === wrap && done(null);
+    wrap.onmousedown = (e) => {
+      // In braces: a handler that returns false cancels the click.
+      if (e.target === wrap) done(null);
+    };
     document.body.append(wrap);
     (row.lastElementChild as HTMLElement).focus();
   });

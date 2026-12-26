@@ -153,7 +153,10 @@ export async function openNewWorkspace(repo?: string) {
     }
   };
   window.addEventListener("keydown", keys, true);
-  wrap.onmousedown = (e) => e.target === wrap && close();
+  wrap.onmousedown = (e) => {
+    // In braces: a handler that returns false cancels the click.
+    if (e.target === wrap) close();
+  };
 
   // Suggest a branch name from a free description ("Arreglar login" → arreglar-login).
   name.addEventListener("blur", () => {

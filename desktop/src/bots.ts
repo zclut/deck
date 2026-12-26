@@ -95,7 +95,10 @@ function edit(b: Bot) {
     close();
   };
   window.addEventListener("keydown", esc, true);
-  wrap.onmousedown = (e) => e.target === wrap && close();
+  wrap.onmousedown = (e) => {
+    // In braces: a handler that returns false cancels the click.
+    if (e.target === wrap) close();
+  };
   box.append(form(b, close));
   wrap.append(box);
   document.getElementById("app")!.append(wrap);
