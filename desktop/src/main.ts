@@ -27,6 +27,7 @@ import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showCh
 import "./chat.css";
 import { drawInbox, initInbox, renderInbox, type InboxAgent } from "./inbox";
 import "./inbox.css";
+import { initEditor } from "./editor";
 import { agentNews, initNotify } from "./notify";
 import { closeActiveDiff, diffActive, diffTabs, initScm, leaveDiff, refreshScm } from "./scm";
 
@@ -367,7 +368,8 @@ async function settleEditors(tabs: { id: string; kind: string }[]): Promise<bool
     const dirty = await invoke<[string, string][]>("editor_unsaved", { ids });
     if (!dirty.length) return true;
     const names = dirty.map(([, n]) => n).join(", ");
-    const a = await askBox(t(`Save the changes in ${names} before closing?`, `¿Guardar los cambios de ${names} antes de cerrar?`), {
+    // Saving by itself: what was typed in the last second too.
+    const a = getSetting("autosave") ? "yes" : await askBox(t(`Save the changes in ${names} before closing?`, `¿Guardar los cambios de ${names} antes de cerrar?`), {
       yes: t("Save", "Guardar"),
       alt: t("Don't save", "No guardar"),
     });
@@ -465,12 +467,22 @@ function renderTree() {
         if (!only) box.append(fr);
         if (shut) continue;
         for (const w of f.workspaces) {
+          const running = w.tabs.filter((t) => t.status === "running");
+          const open = running.length > 0 && listOpen(w.path);
+          const at = f.workspaces.indexOf(w);
+          const branch = el("div", "branch" + (at ? "" : " first") + (at === f.workspaces.length - 1 ? " last" : ""));
           const r = el("div", "row ws" + (w.path === activeWs ? " sel" : "") + (w.missing ? " missing" : ""));
           r.title = w.path;
-          r.append(el("span", "br", "⎇"), el("span", "grow", w.worktree ? w.branch : w.name));
-          const running = w.tabs.filter((t) => t.status === "running");
+          r.append(branchNode(w, running, open), el("span", "grow", w.worktree ? w.branch : w.name));
           r.append(...portChips(w.path));
-          r.onclick = () => selectWs(w.path);
+          if (running.length && !open) r.append(consoleChips(w, running));
+          // Again on the open one: its consoles are listed or not.
+          r.onclick = () => {
+            if (w.path !== activeWs) return selectWs(w.path);
+            if (!running.length) return;
+            listConsoles(w.path, !open);
+            renderTree();
+          };
           const plus = el("button", "row-btn", "+");
           plus.title = t("New agent or console here", "Nuevo agente o consola aquí");
           plus.onclick = (e) => {
@@ -486,9 +498,9 @@ function renderTree() {
             e.preventDefault();
             wsMenu(e.clientX, e.clientY, f.path, w);
           };
-          box.append(r);
-          // Every workspace with a console open shows them, the open one too.
-          if (running.length) box.append(consoles(w, running));
+          branch.append(r);
+          if (open) branch.append(...consoleRows(w, running));
+          box.append(branch);
         }
       }
     }
@@ -710,73 +722,79 @@ function listConsoles(ws: string, open: boolean | null) {
   localStorage.setItem("consolesListed", JSON.stringify([...listed]));
 }
 
-/// A workspace's consoles. Closed, a line with the one that matters most and
-/// how many more: a click goes to it, and the list opens with it. Its arrow
-/// only opens the list. A single console is always just its own row.
-function consoles(w: WsInfo, running: TabInfo[]): HTMLElement {
-  const many = running.length > 1;
-  const open = many && (listed.get(w.path) ?? w.path === activeWs);
-  const card = el("div", "tcard" + (open ? " open" : ""));
-  const line = el("div", "tc-line");
-  const head = el("button", "tc-head");
-  const go = (id: string) => {
-    selectWs(w.path);
-    showTab(id);
-    renderTree();
-  };
-  // First the one that asks something, then the other agents.
-  const rank = (x: TabInfo) => (agentOf(x) === "waiting" ? 2 : x.chat || agentOf(x) ? 1 : 0);
-  const sorted = [...running].sort((a, b) => rank(b) - rank(a));
-  const first = sorted[0];
+const listOpen = (ws: string) => listed.get(ws) ?? ws === activeWs;
+
+function goToConsole(w: WsInfo, id: string) {
+  selectWs(w.path);
+  showTab(id);
+  renderTree();
+}
+
+/// A branch is a node of its folder's line, like in a git graph, and its
+/// consoles hang from it. The node tells what its agents are doing; a click
+/// lists the consoles or not.
+function branchNode(w: WsInfo, running: TabInfo[], open: boolean): HTMLElement {
   const states = running.map(agentOf);
-  const state = states.includes("waiting") ? "waiting" : states.includes("working") ? "working" : "ok";
-  const SVG = {
-    ok: `<circle cx="8" cy="8" r="6.2"/><path d="m5.4 8.2 1.8 1.8 3.4-3.8"/>`,
-    working: `<path d="M8 1.8a6.2 6.2 0 1 1-6.2 6.2"/>`,
-    waiting: `<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.8M8 11v.1"/>`,
-  };
-  const st = el("span", `tc-state ${state}`);
-  st.title = { ok: t("Nothing pending", "Nada pendiente"), working: t("Working", "Trabajando"), waiting: t("Needs you", "Te necesita") }[state];
-  st.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SVG[state]}</svg>`;
-  if (open) {
-    head.append(st, el("span", "grow", t(`${running.length} consoles`, `${running.length} consolas`)));
-    head.onclick = () => {
-      listConsoles(w.path, false);
-      renderTree();
-    };
-  } else {
-    if (first.id === activeTab && w.path === activeWs && !activePage) line.classList.add("on");
-    head.append(st, icon(first.kind), el("span", "grow", tabTitle(first)));
-    if (many) head.append(el("span", "tc-more", `+${running.length - 1}`));
-    head.title = running.map(tabTitle).join("\n");
-    head.onclick = () => {
-      listConsoles(w.path, null);
-      go(first.id);
-    };
-  }
-  line.append(head);
-  if (many) {
-    const arrow = el("button", "tc-arrow");
-    arrow.setAttribute("aria-expanded", String(open));
-    arrow.title = open ? t("Hide the list", "Ocultar la lista") : t("Show them all", "Ver todas");
-    arrow.append(chevron(open));
-    arrow.onclick = () => {
+  const state = (["waiting", "working", "done"] as const).find((s) => states.includes(s)) ?? (running.length ? "open" : "none");
+  const n = el("button", `br-node ${state}`);
+  n.append(el("i"));
+  const what = { waiting: t("Needs you", "Te necesita"), working: t("Working", "Trabajando"), done: t("Finished", "Ha terminado"), open: t("Nothing pending", "Nada pendiente"), none: t("No consoles open", "Sin consolas abiertas") }[state];
+  n.title = running.length ? `${what} · ${open ? t("hide its consoles", "ocultar sus consolas") : t("show its consoles", "ver sus consolas")}` : what;
+  n.setAttribute("aria-label", n.title);
+  if (running.length) {
+    n.setAttribute("aria-expanded", String(open));
+    n.onclick = (e) => {
+      e.stopPropagation();
       listConsoles(w.path, !open);
       renderTree();
     };
-    line.append(arrow);
   }
-  card.append(line);
-  if (open) {
-    for (const x of running) {
-      const r = el("button", "tc-tab" + (x.id === activeTab && w.path === activeWs && !activePage ? " on" : ""));
-      r.title = tabTitle(x);
-      r.append(icon(x.kind), el("span", "grow", tabTitle(x)), dotFor(x));
-      r.onclick = () => go(x.id);
-      card.append(r);
-    }
+  return n;
+}
+
+/// Closed, a branch's consoles are icons in its own row: a click goes to one.
+function consoleChips(w: WsInfo, running: TabInfo[]): HTMLElement {
+  const box = el("span", "chips");
+  // First the one that asks something, then the other agents.
+  const rank = (x: TabInfo) => (agentOf(x) === "waiting" ? 2 : x.chat || agentOf(x) ? 1 : 0);
+  const sorted = [...running].sort((a, b) => rank(b) - rank(a));
+  const most = sorted.length > 3 ? 2 : 3;
+  for (const x of sorted.slice(0, most)) {
+    const b = el("button", "chip-c");
+    b.title = tabTitle(x);
+    b.setAttribute("aria-label", b.title);
+    b.append(icon(x.kind));
+    const s = agentOf(x);
+    if (s && s !== "idle") b.append(dotFor(x));
+    b.onclick = (e) => {
+      e.stopPropagation();
+      goToConsole(w, x.id);
+    };
+    box.append(b);
   }
-  return card;
+  if (sorted.length > most) {
+    const more = el("button", "chip-c more-c", `+${sorted.length - most}`);
+    more.title = sorted.slice(most).map(tabTitle).join("\n");
+    more.onclick = (e) => {
+      e.stopPropagation();
+      listConsoles(w.path, true);
+      renderTree();
+    };
+    box.append(more);
+  }
+  return box;
+}
+
+function consoleRows(w: WsInfo, running: TabInfo[]): HTMLElement[] {
+  return running.map((x) => {
+    const r = el("button", "con" + (x.id === activeTab && w.path === activeWs && !activePage ? " on" : ""));
+    r.title = tabTitle(x);
+    r.append(icon(x.kind), el("span", "grow", tabTitle(x)));
+    const s = agentOf(x);
+    if (s && s !== "idle") r.append(dotFor(x));
+    r.onclick = () => goToConsole(w, x.id);
+    return r;
+  });
 }
 
 // ── what the agents' conversations are called ───────────────────────────
@@ -2872,6 +2890,7 @@ listen("sessions", () => reload());
 listen<string>("notification-open", (e) => {
   goToTab(e.payload);
 });
+initEditor(toast);
 initNotify(toast);
 $("fold-all").onclick = () => foldAll("");
 $("fold-all").before(moreBtn(listMenu));

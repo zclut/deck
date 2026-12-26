@@ -94,7 +94,7 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 /* A row's buttons take no room until they are needed: names go first. */
 #sidebar .row-btn { display: none; flex: none; width: 20px; height: 18px; padding: 0; place-items: center; font-size: 15px; line-height: 1; color: var(--text-3); }
 #sidebar .row-btn.more { font-size: 14px; }
-#sidebar :is(.row, .lsec-head):is(:hover, :focus-within) > .row-btn, #sidebar .row.ws.sel > .row-btn { display: grid; }
+#sidebar :is(.row, .lsec-head):is(:hover, :focus-within) > .row-btn { display: grid; }
 #sidebar .row-btn:hover { color: var(--text); background: var(--bg-3); }
 .lsec-head { min-height: 30px; }
 #tree-head { padding-left: 8px; border-radius: 6px; }
@@ -125,33 +125,41 @@ button.lsec-btn:hover { color: var(--text); background: var(--bg-2); }
 .row .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .row.project-name { font-weight: 600; color: var(--text); }
 .row.folder { padding-left: 20px; color: var(--text-2); }
-.row.ws { padding-left: 34px; }
-.one-folder .row.ws { padding-left: 20px; }
-.row.ws .br { color: var(--branch); }
 .row.ws.missing { color: var(--text-3); text-decoration: line-through; }
 .chev { flex: none; display: grid; place-items: center; width: 14px; color: var(--text-3); }
 .chev svg { transition: transform .12s ease; }
 .chev.open svg { transform: rotate(90deg); }
 .row:hover > .chev { color: var(--text); }
-/* a workspace's consoles: one line that opens into their list */
-.tcard { margin: 2px 6px 6px 34px; border-radius: 8px; background: var(--bg-2); overflow: hidden; }
-.one-folder .tcard { margin-left: 20px; }
-.tcard button { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 5px 8px; border: 0; border-radius: 0; background: none; text-align: left; font-size: 12.5px; color: var(--text-2); }
-.tcard button:hover { background: var(--bg-3); color: var(--text); }
-.tcard .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tc-state { flex: none; display: grid; color: var(--ok); }
-.tc-state.waiting { color: var(--warn); }
-.tc-state.working svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .tc-state.working svg { animation: none; } }
-.tc-more { color: var(--text-3); }
-.tc-line { display: flex; }
-.tc-line .tc-head { flex: 1; min-width: 0; }
-.tcard .tc-arrow { flex: none; width: 32px; padding: 0; justify-content: center; }
-.tc-line.on { background: var(--bg-3); }
-.tc-line.on .tc-head { color: var(--text); }
-.tcard .tc-tab { padding-left: 12px; }
-.tcard .tc-tab.on { color: var(--text); background: var(--bg-3); }
+/* branches: nodes on their folder's line, their consoles hanging from them */
+.branch { --x: 20px; position: relative; }
+.one-folder .branch { --x: 8px; }
+.branch::before { content: ""; position: absolute; z-index: 1; left: calc(var(--x) + 6.25px); top: 0; bottom: 0; width: 1.5px; background: var(--line-2); pointer-events: none; }
+.branch.first::before { top: 13px; }
+.branch.last::before { bottom: calc(100% - 13px); }
+.row.ws { --rb: var(--bg-1); min-height: 26px; padding: 2px 6px 2px var(--x); gap: 7px; }
+.row.ws:hover { --rb: var(--bg-2); }
+.row.ws.sel { --rb: var(--bg-3); }
+.br-node { position: relative; z-index: 2; flex: none; display: grid; place-items: center; width: 14px; height: 20px; padding: 0; border-radius: 4px; }
+.br-node:hover { background: none; }
+.br-node i { flex: none; display: block; width: 11px; height: 11px; border: 2px solid var(--branch); border-radius: 50%; background: var(--rb); box-shadow: 0 0 0 2px var(--rb); }
+.br-node.none i { border-color: var(--text-3); }
+.br-node.waiting i { border-color: var(--warn); background: var(--warn); }
+.br-node.done i { border-color: var(--accent); background: var(--accent); }
+.br-node.working i { border-color: var(--ok); border-right-color: transparent; animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .br-node.working i { animation: none; } }
+.chips { flex: none; display: flex; gap: 1px; }
+.chip-c { position: relative; display: grid; place-items: center; width: 22px; height: 20px; padding: 0; font-size: 12px; border-radius: 5px; }
+.chip-c .dot { position: absolute; right: 1px; bottom: 1px; width: 6px; height: 6px; box-shadow: 0 0 0 1.5px var(--rb); }
+.more-c { font-size: 11px; color: var(--text-3); }
+.con { position: relative; display: flex; align-items: center; gap: 6px; width: calc(100% - var(--x) - 20px); height: 23px; margin-left: calc(var(--x) + 20px); padding: 0 8px 0 5px; font-size: 12.5px; text-align: left; color: var(--text-2); border-radius: 5px; }
+.con:hover { background: var(--bg-2); }
+.con.on { color: var(--text); background: var(--bg-2); }
+.con .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* its bit of line, and the curve to it */
+.con::before { content: ""; position: absolute; z-index: 1; left: -13.75px; top: -10px; width: 11px; height: 22px; border: 1.5px solid color-mix(in srgb, var(--branch) 55%, var(--bg-1)); border-top: 0; border-right: 0; border-bottom-left-radius: 7px; pointer-events: none; }
+.con + .con::before { top: -12px; height: 24px; }
+.branch:has(> .con) { padding-bottom: 4px; }
 .port { flex: none; padding: 0 6px; font: 11px/17px var(--mono); color: var(--ok); background: var(--bg-3); border-radius: 5px; }
 .port:hover { color: var(--text); }
 .tab .nm { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
@@ -474,3 +482,13 @@ button.ps-color.none { border: 1px solid var(--text-3); background: linear-gradi
 
 .cf-scope { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 .cf-scope .segc button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Settings → Editor */
+.syn-title { margin: 26px 0 4px; font-size: 13px; }
+.syn-list { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.syn-list[hidden] { display: none; }
+.syn-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px; }
+.syn-row + .syn-row { border-top: 1px solid var(--line); }
+.syn-row .grow { flex: 1; }
+.syn-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.syn-form input { flex: 1 1 180px; min-width: 0; }
