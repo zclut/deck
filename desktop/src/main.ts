@@ -478,7 +478,7 @@ function renderTree() {
   };
   for (const [name, list] of grouped()) {
     if (name) root.append(groupRow(name, list, root));
-    if (!name || !collapsed.has(groupKey(name))) list.forEach((pi) => drawProject(tree.projects[pi], pi));
+    if (!collapsed.has(groupKey(name))) list.forEach((pi) => drawProject(tree.projects[pi], pi));
   }
   if (!tree.projects.length) {
     const empty = el("button", "lnav-new", t("+ New project", "+ Nuevo proyecto"));
@@ -651,6 +651,16 @@ const FOLD_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" s
 
 /// The heading of the projects without a group, with the name it was given.
 function drawListTitle() {
+  const head = $("tree-head"), shut = collapsed.has(groupKey(""));
+  const list = (grouped().get("") ?? []).map((i) => tree.projects[i]);
+  head.setAttribute("aria-expanded", String(!shut));
+  head.querySelectorAll(".chev, .dot, .muted").forEach((e) => e.remove());
+  head.prepend(chevron(!shut));
+  if (shut) {
+    const about = [el("span", "muted", String(list.length))];
+    if (list.some((p) => p.folders.some((f) => f.workspaces.some((w) => w.tabs.some((x) => agentOf(x) === "waiting"))))) about.unshift(el("span", "dot waiting"));
+    head.querySelector(".more")!.before(...about);
+  }
   const label = $("tree-head").querySelector<HTMLElement>(".grow, .row-edit")!;
   const name = getSetting<string>("projectsTitle") || t("Projects", "Proyectos");
   if (label.textContent === name && label.classList.contains("grow")) return;
@@ -2500,6 +2510,8 @@ async function addProject(group = "") {
   if (!path) return;
   try {
     const ws = await invoke<string>("project_add", { path, name: null });
+    // Seen where it lands.
+    if (collapsed.has(groupKey(group))) fold(groupKey(group), false);
     await reload();
     if (group) await putInGroup(tree.projects.length - 1, group);
     selectWs(ws);
@@ -2842,6 +2854,9 @@ listen<string>("notification-open", (e) => {
 initNotify(toast);
 $("fold-all").onclick = () => foldAll("");
 $("fold-all").before(moreBtn(listMenu));
+$("tree-head").onclick = (e) => {
+  if (!(e.target as HTMLElement).closest("button, input")) fold(groupKey(""), !collapsed.has(groupKey("")));
+};
 $("tree-head").oncontextmenu = (e) => {
   e.preventDefault();
   listMenu(e.clientX, e.clientY);
