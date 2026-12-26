@@ -104,11 +104,22 @@ struct Seen {
     busy: Option<bool>,
     model: Option<String>,
     effort: Option<String>,
+    context: Option<Context>,
+}
+
+/// How full the conversation's context is, in tokens.
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct Context {
+    used: u64,
+    /// What fits, when the agent tells it.
+    size: Option<u64>,
+    /// What fills it (claude's /context).
+    parts: Vec<(String, u64)>,
 }
 
 impl Seen {
     fn or(self, older: Seen) -> Seen {
-        Seen { busy: self.busy.or(older.busy), model: self.model.or(older.model), effort: self.effort.or(older.effort) }
+        Seen { busy: self.busy.or(older.busy), model: self.model.or(older.model), effort: self.effort.or(older.effort), context: self.context.or(older.context) }
     }
 }
 
@@ -292,9 +303,39 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
+/// "2.3k", "400k", "1M", "100" → tokens.
+fn tokens(s: &str) -> Option<u64> {
+    let s = s.trim().trim_start_matches('~').to_ascii_lowercase();
+    let (n, by) = match s.strip_suffix('k') {
+        Some(n) => (n, 1e3),
+        None => s.strip_suffix('m').map_or((s.as_str(), 1.0), |n| (n, 1e6)),
+    };
+    n.replace(',', "").parse::<f64>().ok().map(|n| (n * by).round() as u64)
+}
+
+/// The table claude keeps of what /context shows.
+fn claude_context(s: &str) -> Option<Context> {
+    let s = s.trim().strip_prefix("## Context Usage")?;
+    let line = s.lines().find_map(|l| l.trim().strip_prefix("**Tokens:**"))?;
+    let (used, rest) = line.split_once('/')?;
+    let table = s.split_once("usage by category").map_or("", |(_, t)| t);
+    let table = table.split("\n#").next().unwrap_or("");
+    let parts = table.lines().filter_map(|l| {
+        let mut c = l.trim().trim_matches('|').split('|').map(str::trim);
+        Some((c.next()?.to_string(), tokens(c.next()?)?))
+    });
+    Some(Context { used: tokens(used)?, size: Some(tokens(rest.split('(').next()?)?), parts: parts.collect() })
+}
+
 fn claude_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
     let yes = |k: &str| v[k].as_bool() == Some(true);
-    if yes("isSidechain") || yes("isMeta") {
+    if yes("isSidechain") {
+        return;
+    }
+    if yes("isMeta") {
+        if let Some(c) = claude_context(&text_of(&v["message"]["content"])) {
+            seen.context = Some(c);
+        }
         return;
     }
     let human = |o: &Value| o["kind"].as_str().is_none_or(|k| k == "human");
@@ -303,6 +344,11 @@ fn claude_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
             if let Some(m) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
                 seen.model = Some(m.into());
                 seen.effort = v["effort"].as_str().map(str::to_string);
+                let u = &v["message"]["usage"];
+                let sum = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].iter().filter_map(|k| u[k].as_u64()).sum();
+                if sum > 0 {
+                    seen.context = Some(Context { used: sum, ..Context::default() });
+                }
             }
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 let text = |k: &str| b[k].as_str().unwrap_or("").trim().to_string();
@@ -336,6 +382,18 @@ fn claude_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
                 out.extend(claude_user(&text));
             }
         }
+        // Commands and what they answer (older versions: as "user").
+        Some("system") if v["subtype"] == "local_command" => {
+            let text = text_of(&v["content"]);
+            // /context draws its own chart: the numbers come after it.
+            if !strip_ansi(&text).contains("Context usage\n") {
+                out.extend(claude_user(&text));
+            }
+        }
+        Some("system") if v["subtype"] == "compact_boundary" => {
+            let used = v["compactMetadata"]["postTokens"].as_u64().unwrap_or(0);
+            seen.context = Some(Context { used, ..Context::default() });
+        }
         // Written while it was working.
         Some("attachment") => {
             let a = &v["attachment"];
@@ -356,6 +414,12 @@ fn codex_line(v: &Value, out: &mut Vec<Item>, seen: &mut Seen) {
         (Some("event_msg"), Some("turn_aborted")) => {
             seen.busy = Some(false);
             out.push(Item::new("note", tr("Interrupted", "Interrumpido")));
+        }
+        (Some("event_msg"), Some("token_count")) => {
+            let i = &p["info"];
+            if let Some(used) = i["last_token_usage"]["total_tokens"].as_u64() {
+                seen.context = Some(Context { used, size: i["model_context_window"].as_u64(), parts: vec![] });
+            }
         }
         (Some("turn_context"), _) => {
             let get = |k: &str| p[k].as_str().map(str::to_string);
@@ -501,6 +565,16 @@ pub async fn chat_read(b: State<'_, Backend>, id: String, cursor: Option<Cursor>
     tauri::async_runtime::spawn_blocking(move || read(agent, &file, cursor, earlier)).await.map_err(err)?.map_err(err)
 }
 
+/// The model new sessions of `agent` start with, if the user set one.
+#[tauri::command]
+pub fn chat_default_model(agent: Option<String>) -> Option<String> {
+    if agent.as_deref() != Some("claude") {
+        return None;
+    }
+    let text = std::fs::read_to_string(root("CLAUDE_CONFIG_DIR", ".claude").join("settings.json")).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["model"].as_str().map(str::to_string)
+}
+
 /// What to type in the console for a message: commands as typed (so the
 /// agent offers them), the rest as a paste, which keeps its lines.
 fn typed(text: &str) -> String {
@@ -554,6 +628,23 @@ mod tests {
         assert_eq!((items[2].id.as_str(), items[3].id.as_str(), items[3].error), ("t1", "t1", true));
         assert_eq!(items[2].input["command"], "ls");
         assert_eq!((seen.model.as_deref(), seen.effort.as_deref()), (Some("claude-x"), Some("high")));
+    }
+
+    #[test]
+    fn claude_context_and_commands() {
+        let table = "## Context Usage\n\n**Model:** m  \n**Tokens:** 2.3k / 400k (1%)\n\n### Estimated usage by category\n\n| Category | Tokens | Percentage |\n|---|---|---|\n| System prompt | 100 | 0.0% |\n| Free space | 364.7k | 91.2% |\n\n### Skills\n\n| Skill | Source | Tokens |\n|---|---|---|\n| x | y | ~480 |\n";
+        let turn = json!({"type":"assistant","message":{"model":"m","usage":{"input_tokens":5,"cache_read_input_tokens":90,"output_tokens":5},"content":[]}});
+        let shown = json!({"type":"system","subtype":"local_command","content":"<local-command-stdout> \u{1b}[1mContext usage\u{1b}[22m\nxx</local-command-stdout>"});
+        let set = json!({"type":"system","subtype":"local_command","content":"<local-command-stdout>Set model to X</local-command-stdout>"});
+        let meta = json!({"type":"user","isMeta":true,"message":{"content":table}});
+        let (items, seen) = parse(Agent::Claude, format!("{turn}\n{shown}\n{set}").as_bytes());
+        assert_eq!(kinds(&items), [("note", "Set model to X")]);
+        assert_eq!(seen.context, Some(Context { used: 100, ..Context::default() }));
+        let (_, seen) = parse(Agent::Claude, format!("{turn}\n{meta}").as_bytes());
+        let parts = vec![("System prompt".to_string(), 100), ("Free space".to_string(), 364_700)];
+        assert_eq!(seen.context, Some(Context { used: 2300, size: Some(400_000), parts }));
+        let codex = json!({"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":7},"model_context_window":258400}}});
+        assert_eq!(parse(Agent::Codex, codex.to_string().as_bytes()).1.context, Some(Context { used: 7, size: Some(258_400), parts: vec![] }));
     }
 
     #[test]
@@ -619,6 +710,7 @@ mod tests {
         }
         let odd = p.items.iter().filter(|i| i.k == "user" && i.text.starts_with('<')).count();
         let c = p.cursor.unwrap();
+        println!("{:?}", p.seen);
         println!("{n:?} odd={odd} read={}KB of {}KB in {:?}", (c.end - c.start) / 1024, c.end / 1024, at.elapsed());
     }
 }

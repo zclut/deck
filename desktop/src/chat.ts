@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { menuIn, type Menu, type Option } from "./agentmenu";
 import { cachedModels, main as mainModels } from "./agentopts";
+import { closeOptions, drawOptions, type Context } from "./chatopts";
 import { el } from "./ext";
 import { t } from "./i18n";
 import { markdown, type PreviewHost } from "./preview";
@@ -18,7 +19,7 @@ export type AgentView = "chat" | "terminal";
 
 interface Item { k: "user" | "text" | "thinking" | "tool" | "result" | "note"; id?: string; text: string; input?: Record<string, unknown>; error: boolean }
 interface Cursor { file: string; start: number; end: number }
-interface Page { cursor: Cursor | null; items: Item[]; fresh: boolean; busy: boolean | null; model?: string | null; effort?: string | null }
+interface Page { cursor: Cursor | null; items: Item[]; fresh: boolean; busy: boolean | null; model?: string | null; effort?: string | null; context?: Context | null }
 
 export interface ChatHost {
   term(id: string): { term: Terminal; box: HTMLElement; toEnd(): void } | undefined;
@@ -72,13 +73,8 @@ function lastRow(term: Terminal): number {
 
 const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-const EFFORTS: [string, string][] = [
-  ["low", t("Low", "Bajo")],
-  ["medium", t("Medium", "Medio")],
-  ["high", t("High", "Alto")],
-  ["xhigh", t("Extra high", "Muy alto")],
-  ["max", t("Max", "Máximo")],
-];
+/// Each model's window, as the agent told it once.
+const sizes: Record<string, number> = JSON.parse(localStorage.getItem("ctxSizes") || "{}");
 
 // ── a conversation ──────────────────────────────────────────────────────
 
@@ -110,6 +106,11 @@ class Chat {
   opts = el("div", "ch-opts");
   model: string | null = null;
   effort: string | null = null;
+  context: Context | null = null;
+  names: [string, string][] = [];
+  standard: string | null = null;
+  listed = false;
+  optsKey = "";
   /// Chosen here and not used by the agent in a message yet.
   chosen: { model?: string; effort?: string } = {};
   /// A key was sent for this menu: wait until it changes.
@@ -207,7 +208,11 @@ class Chat {
     (this.sendB as HTMLButtonElement).disabled = this.dialog || (!stop && !this.input.value.trim());
     this.input.placeholder = this.dialog ? t("Answer below first", "Responde abajo primero") : t("Message (⇧⏎ for a new line, / for commands)", "Mensaje (⇧⏎ para otra línea, / para comandos)");
     this.peekB.classList.toggle("on", this.peek);
-    for (const x of this.opts.querySelectorAll<HTMLSelectElement | HTMLButtonElement>("select, .ch-codex")) if (x.disabled !== (working || this.dialog)) x.disabled = working || this.dialog;
+    const off = String(working || this.dialog);
+    if (off !== this.optsKey && !this.opts.querySelector(".on")) {
+      this.optsKey = off;
+      this.drawOpts();
+    }
     this.place();
   }
 
@@ -390,59 +395,58 @@ class Chat {
 
   drawOpts() {
     const agent = host.agent(this.id);
-    const model = this.chosen.model ?? this.model;
-    const effort = this.chosen.effort ?? this.effort;
-    this.opts.replaceChildren();
-    if (agent === "codex") {
-      // Codex only changes them from its own menu.
-      const b = el("button", "ch-codex", [model, effort].filter(Boolean).join(" · ") || t("Model", "Modelo"));
-      b.title = t("Change the model and effort", "Cambiar el modelo y el esfuerzo");
-      b.onclick = () => this.run("/model");
-      this.opts.append(b);
-      return;
-    }
-    const pick = (list: [string, string][], cur: string | null, name: string, more: Set<string>, go: (v: string) => void) => {
-      const s = el("select") as HTMLSelectElement;
-      s.title = name;
-      s.setAttribute("aria-label", name);
-      const all: [string, string][] = cur && !list.some(([v]) => v === cur) ? [[cur, cur], ...list] : list;
-      if (!cur) {
-        const o = new window.Option(name.replace(/ \(.*/, ""), "", true, true);
-        o.disabled = true;
-        s.append(o);
-      }
-      for (const [v, label] of all) {
-        const o = new window.Option(label, v, v === cur, v === cur);
-        if (more.has(v) && v !== cur) o.dataset.more = "";
-        s.append(o);
-      }
-      s.onchange = () => go(s.value);
-      this.opts.append(s);
+    // An open menu is not redrawn under the pointer.
+    if (this.opts.querySelector(".on")) return void (this.optsKey = "");
+    const show = (list: [string, string][], standard: string | null) => {
+      const named = list.map(([id, n]): [string, string] => [id, n.replace(/^Claude /, "")]);
+      const first = mainModels("claude", named);
+      const order = ["opus", "sonnet", "fable", "haiku"];
+      const rank = (id: string) => (order.findIndex((f) => id.includes(f)) + 9) % 9;
+      const models = named.filter(([id]) => first.includes(id)).sort((x, y) => rank(x[0]) - rank(y[0]));
+      const c = this.context;
+      const model = this.chosen.model ?? this.model;
+      drawOptions(this.opts, {
+        agent,
+        model,
+        effort: this.chosen.effort ?? this.effort,
+        models: agent === "codex" ? [] : models.length ? models : [["opus", "Opus"], ["sonnet", "Sonnet"], ["fable", "Fable"], ["haiku", "Haiku"]],
+        more: agent === "codex" ? named : named.filter(([id]) => !first.includes(id)),
+        // "opus" in the settings is the newest one.
+        standard: standard && (first.find((id) => id.includes(`-${standard}-`)) ?? standard),
+        context: c && { ...c, size: c.size ?? (model ? sizes[model] : null) ?? null },
+        disabled: this.working() || this.dialog,
+        setModel: (v) => {
+          this.chosen.model = v;
+          this.run(`/model ${v}`);
+        },
+        setEffort: (v) => {
+          this.chosen.effort = v;
+          this.run(`/effort ${v}`);
+        },
+        run: (cmd) => this.run(cmd),
+      });
     };
-    const models = el("span");
-    this.opts.append(models);
-    cachedModels("claude").then((list) => {
-      if (!models.isConnected) return;
-      const first = new Set(mainModels("claude", list));
-      const sorted = [...list.filter(([v]) => first.has(v)), ...list.filter(([v]) => !first.has(v))];
-      const usual: [string, string][] = [["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
-      this.opts.replaceChildren();
-      pick(sorted.length ? sorted : usual, model, t("Model (also for new sessions, as /model does)", "Modelo (también para sesiones nuevas, como /model)"), new Set(sorted.map(([v]) => v).filter((v) => !first.has(v))), (v) => {
-        this.chosen.model = v;
-        this.run(`/model ${v}`);
-      });
-      pick(EFFORTS, effort, t("Effort (also for new sessions, as /effort does)", "Esfuerzo (también para sesiones nuevas, como /effort)"), new Set(), (v) => {
-        this.chosen.effort = v;
-        this.run(`/effort ${v}`);
-      });
-      this.draw();
+    show(this.names, this.standard);
+    if (this.listed) return;
+    this.listed = true;
+    cachedModels(agent ?? "claude").then((l) => {
+      this.names = l;
+      this.drawOpts();
     });
+    invoke<string | null>("chat_default_model", { agent }).then((m) => {
+      this.standard = m;
+      this.drawOpts();
+    }, () => {});
   }
 
-  /// A command of one of the selects: what it asks shows here.
+  /// A command of the menus: what it asks shows here.
   async run(command: string) {
     const tm = host.term(this.id);
-    if (!tm || menuIn(tm.term) || this.working()) return this.drawOpts();
+    if (!tm || menuIn(tm.term) || this.working()) {
+      this.chosen = {};
+      return this.drawOpts();
+    }
+    this.drawOpts();
     try {
       await invoke("chat_send", { id: this.id, text: command });
     } catch (e) {
@@ -516,10 +520,25 @@ class Chat {
       }
       this.cursor = p.cursor;
       this.loaded = true;
+      if (p.fresh) {
+        this.context = null;
+        this.drawOpts();
+      }
       if (p.model && (p.model !== this.model || (p.effort ?? null) !== this.effort)) {
         this.model = p.model;
         this.effort = p.effort ?? null;
         this.chosen = {};
+        this.drawOpts();
+      }
+      if (p.context) {
+        const c = p.context;
+        // What each part takes is only known when asked.
+        this.context = { used: c.used, size: c.size ?? null, parts: c.parts?.length ? c.parts : undefined };
+        const m = this.chosen.model ?? this.model;
+        if (c.size && m) {
+          sizes[m] = c.size;
+          localStorage.setItem("ctxSizes", JSON.stringify(sizes));
+        }
         this.drawOpts();
       }
       // It answered something else than "Set model to…": it was not changed.
@@ -681,6 +700,7 @@ export function showChat(id: string | null) {
   if (!id && a.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
   a.style.top = `${document.getElementById("term-host")!.offsetTop}px`;
   a.hidden = !id;
+  if (!id || shown?.id !== id) closeOptions();
   if (!id) {
     shown = null;
     return;
