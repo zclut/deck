@@ -166,16 +166,54 @@ class Term {
     if (!this.opened) {
       this.term.open(this.box);
       this.opened = true;
+      this.watchScroll();
     }
   }
 
-  /// Scroll to the last line, now and once the page is laid out. xterm
-  /// skips a scroll it thinks is done, so the element is moved too.
+  /// At the last line, and stays there as more comes, until the user
+  /// scrolls up.
+  follow = true;
+  private userScroll = 0;
+
+  /// Only the user's own scrolling changes `follow`: the browser also moves
+  /// the element when it leaves the page or its contents shrink.
+  private watchScroll() {
+    const v = this.box.querySelector<HTMLElement>(".xterm-viewport")!;
+    const user = () => {
+      this.userScroll = Date.now();
+      requestAnimationFrame(() => this.noteScroll());
+    };
+    this.box.addEventListener("wheel", user, { passive: true });
+    this.box.addEventListener("keydown", user);
+    this.box.addEventListener("pointermove", (e) => e.buttons && user());
+    this.box.addEventListener("pointerdown", user);
+    v.addEventListener("scroll", () => {
+      if (Date.now() - this.userScroll < 400) requestAnimationFrame(() => this.noteScroll());
+    });
+    this.term.onWriteParsed(() => {
+      const b = this.term.buffer.active;
+      if (this.follow && b.viewportY < b.baseY) this.toEnd();
+    });
+  }
+
+  private noteScroll() {
+    const b = this.term.buffer.active;
+    this.follow = b.viewportY >= b.baseY;
+  }
+
+  /// Scroll to the last line, now and once the page is laid out. Out of the
+  /// page xterm can't measure, so its scroll area keeps the height it had:
+  /// it is made to measure again, or the end would be the old one.
   toEnd() {
+    this.follow = true;
     const go = () => {
+      if (!this.follow) return;
       this.term.scrollToBottom();
       const v = this.box.querySelector(".xterm-viewport");
-      if (v) v.scrollTop = v.scrollHeight;
+      if (!v || !this.box.offsetParent) return;
+      const core = (this.term as unknown as { _core?: { viewport?: { syncScrollArea(now: boolean): void } } })._core;
+      core?.viewport?.syncScrollArea(true);
+      v.scrollTop = v.scrollHeight;
     };
     go();
     requestAnimationFrame(go);
@@ -2107,8 +2145,16 @@ listen<{ id: string; data: string }>("output", (e) => {
 listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e) => {
   const t = termFor(e.payload.id);
   t.term.reset();
-  if (e.payload.id !== activeTab) t.term.resize(e.payload.cols, e.payload.rows);
-  t.term.write(b64(e.payload.data), () => t.toEnd());
+  // It is drawn for the size the console had there: read it at that size,
+  // then fit it to this window (before any output that follows).
+  t.term.resize(e.payload.cols, e.payload.rows);
+  t.term.write(b64(e.payload.data), () => {
+    if (e.payload.id === activeTab) {
+      lastSize = "";
+      fitActive();
+    }
+    t.toEnd();
+  });
 });
 listen<{ id: string; code: number }>("exited", () => reload());
 listen("sessions", () => reload());
