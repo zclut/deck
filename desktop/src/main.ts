@@ -453,11 +453,18 @@ function renderTree() {
           r.title = w.path;
           r.append(el("span", "br", "⎇"), el("span", "grow", w.worktree ? w.branch : w.name));
           const running = w.tabs.filter((t) => t.status === "running");
-          const states = running.map(agentOf);
-          if (states.includes("waiting")) r.append(el("span", "dot waiting"));
-          else if (states.includes("working")) r.append(el("span", "dot working"));
           r.append(...portChips(w.path));
           r.onclick = () => selectWs(w.path);
+          const plus = el("button", "row-btn", "+");
+          plus.title = t("New agent or console here", "Nuevo agente o consola aquí");
+          plus.onclick = (e) => {
+            e.stopPropagation();
+            // The row is drawn again when its workspace is selected.
+            const at = plus.getBoundingClientRect();
+            selectWs(w.path);
+            templateMenu({ getBoundingClientRect: () => at });
+          };
+          if (!w.missing) r.append(plus);
           r.append(moreBtn((x, y) => wsMenu(x, y, f.path, w)));
           r.oncontextmenu = (e) => {
             e.preventDefault();
@@ -502,18 +509,33 @@ function foldAll() {
   renderTree();
 }
 
-/// Workspaces whose consoles are listed one by one.
-const listed = new Set<string>(JSON.parse(localStorage.getItem("consolesOpen") || "[]"));
+/// Workspaces whose list of consoles was opened or closed by hand; the rest
+/// show it only while they are the active one.
+const listed = new Map<string, boolean>(JSON.parse(localStorage.getItem("consolesListed") || "[]"));
 
-/// A workspace's consoles in a line (state, first one, how many more) that
-/// opens into the list of them.
+function listConsoles(ws: string, open: boolean | null) {
+  open === null ? listed.delete(ws) : listed.set(ws, open);
+  localStorage.setItem("consolesListed", JSON.stringify([...listed]));
+}
+
+/// A workspace's consoles. Closed, a line with the one that matters most and
+/// how many more: a click goes to it, and the list opens with it. Its arrow
+/// only opens the list. A single console is always just its own row.
 function consoles(w: WsInfo, running: TabInfo[]): HTMLElement {
-  const open = listed.has(w.path);
+  const many = running.length > 1;
+  const open = many && (listed.get(w.path) ?? w.path === activeWs);
   const card = el("div", "tcard" + (open ? " open" : ""));
+  const line = el("div", "tc-line");
   const head = el("button", "tc-head");
-  head.setAttribute("aria-expanded", String(open));
-  // Agents first: they are what is waited for.
-  const sorted = [...running].sort((a, b) => Number(!!agentOf(b)) - Number(!!agentOf(a)));
+  const go = (id: string) => {
+    selectWs(w.path);
+    showTab(id);
+    renderTree();
+  };
+  // First the one that asks something, then the other agents.
+  const rank = (x: TabInfo) => (agentOf(x) === "waiting" ? 2 : x.chat || agentOf(x) ? 1 : 0);
+  const sorted = [...running].sort((a, b) => rank(b) - rank(a));
+  const first = sorted[0];
   const states = running.map(agentOf);
   const state = states.includes("waiting") ? "waiting" : states.includes("working") ? "working" : "ok";
   const SVG = {
@@ -524,30 +546,41 @@ function consoles(w: WsInfo, running: TabInfo[]): HTMLElement {
   const st = el("span", `tc-state ${state}`);
   st.title = { ok: t("Nothing pending", "Nada pendiente"), working: t("Working", "Trabajando"), waiting: t("Needs you", "Te necesita") }[state];
   st.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SVG[state]}</svg>`;
-  head.append(st, icon(sorted[0].kind));
-  if (open) head.append(el("span", "grow", running.length === 1 ? t("1 console", "1 consola") : t(`${running.length} consoles`, `${running.length} consolas`)));
-  else {
-    if (running.length > 1) head.append(el("span", "tc-more", `+${running.length - 1}`));
-    head.append(el("span", "grow tc-one", sorted[0].name === tabTitle(sorted[0]) ? "" : tabTitle(sorted[0])));
+  if (open) {
+    head.append(st, el("span", "grow", t(`${running.length} consoles`, `${running.length} consolas`)));
+    head.onclick = () => {
+      listConsoles(w.path, false);
+      renderTree();
+    };
+  } else {
+    if (first.id === activeTab && w.path === activeWs && !activePage) line.classList.add("on");
+    head.append(st, icon(first.kind), el("span", "grow", tabTitle(first)));
+    if (many) head.append(el("span", "tc-more", `+${running.length - 1}`));
+    head.title = running.map(tabTitle).join("\n");
+    head.onclick = () => {
+      listConsoles(w.path, null);
+      go(first.id);
+    };
   }
-  head.append(chevron(open));
-  head.title = running.map(tabTitle).join("\n");
-  head.onclick = () => {
-    open ? listed.delete(w.path) : listed.add(w.path);
-    localStorage.setItem("consolesOpen", JSON.stringify([...listed]));
-    renderTree();
-  };
-  card.append(head);
+  line.append(head);
+  if (many) {
+    const arrow = el("button", "tc-arrow");
+    arrow.setAttribute("aria-expanded", String(open));
+    arrow.title = open ? t("Hide the list", "Ocultar la lista") : t("Show them all", "Ver todas");
+    arrow.append(chevron(open));
+    arrow.onclick = () => {
+      listConsoles(w.path, !open);
+      renderTree();
+    };
+    line.append(arrow);
+  }
+  card.append(line);
   if (open) {
     for (const x of running) {
       const r = el("button", "tc-tab" + (x.id === activeTab && w.path === activeWs && !activePage ? " on" : ""));
       r.title = tabTitle(x);
       r.append(icon(x.kind), el("span", "grow", tabTitle(x)), dotFor(x));
-      r.onclick = () => {
-        selectWs(w.path);
-        showTab(x.id);
-        renderTree();
-      };
+      r.onclick = () => go(x.id);
       card.append(r);
     }
   }
@@ -854,12 +887,19 @@ function folderMenu(x: number, y: number, pi: number, fi: number, row: HTMLEleme
   ]);
 }
 
+/// The tab to show on its own: the last one used, or another that is open.
+/// Never one not started: showing it would start it.
+function openTab(w?: WsInfo): string | null {
+  const open = w?.tabs.filter((x) => x.status !== "stopped") ?? [];
+  return (open.find((x) => x === w!.tabs[w!.activeTab]) ?? open[0])?.id ?? null;
+}
+
 function selectWs(path: string) {
   if (path === activeWs && !activePage) return;
   activeWs = path;
   localStorage.setItem("ws", path);
   const w = currentWs();
-  activeTab = w && w.tabs.length ? w.tabs[Math.min(w.activeTab, w.tabs.length - 1)].id : null;
+  activeTab = openTab(w);
   activePage = null;
   renderAll();
   refreshGit();
@@ -877,7 +917,7 @@ function renderTabs() {
   const w = currentWs();
   const tabs = w?.tabs ?? [];
   if (activeTab && !tabs.some((t) => t.id === activeTab)) activeTab = null;
-  if (!activeTab && tabs.length) activeTab = tabs[Math.min(w!.activeTab, tabs.length - 1)].id;
+  if (!activeTab) activeTab = openTab(w);
   tabs.forEach((t, i) => {
     const b = el("div", "tab" + (t.id === activeTab && !diffActive() ? " on" : ""));
     const title = tabTitle(t);
@@ -911,7 +951,7 @@ function renderTabs() {
   }
   if (activePage) bar.querySelectorAll(".tab:not(.page)").forEach((b) => b.classList.remove("on"));
   diffTabs(bar);
-  $("term-empty").hidden = tabs.length > 0 || !!activePage || diffActive();
+  $("term-empty").hidden = !!activeTab || !!activePage || diffActive();
   const file = tabs.find((t) => t.id === activeTab)?.file;
   if (file && !$("explorer-pane").hidden && file !== selPath && filesFor === activeWs) revealInExplorer(file);
   showTerm();
@@ -1125,6 +1165,7 @@ async function newTab(label: string) {
     const id = await invoke<string>("new_tab", { path: activeWs, label });
     activeTab = id;
     await reload();
+    showTab(id);
   } catch (e) {
     toast(e);
   }
@@ -1137,8 +1178,10 @@ interface SavedCmd { name: string; run: string; origin: "global" | "project" | "
 async function runCommand(name: string) {
   if (!activeWs) return;
   try {
-    activeTab = await invoke<string>("command_tab", { path: activeWs, name });
+    const id = await invoke<string>("command_tab", { path: activeWs, name });
+    activeTab = id;
     await reload();
+    showTab(id);
   } catch (e) {
     toast(e);
   }
@@ -1373,7 +1416,7 @@ async function closeTab(id: string) {
   }
 }
 
-function templateMenu(anchor: HTMLElement) {
+function templateMenu(anchor: Pick<HTMLElement, "getBoundingClientRect">) {
   const m = $("menu");
   m.replaceChildren();
   // Detected templates, except the agents set up by hand (those replace them).
@@ -1404,8 +1447,8 @@ function templateMenu(anchor: HTMLElement) {
   m.append(cfg);
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.min(r.left, window.innerWidth - 200)}px`;
-  m.style.top = `${r.bottom + 4}px`;
   m.hidden = false;
+  m.style.top = `${Math.max(8, Math.min(r.bottom + 4, window.innerHeight - m.offsetHeight - 8))}px`;
   const keys = (e: KeyboardEvent) => {
     const n = Number(e.key);
     if (n >= 1 && n <= Math.min(9, entries.length)) {
@@ -1421,6 +1464,10 @@ function templateMenu(anchor: HTMLElement) {
 document.addEventListener("mousedown", (e) => {
   if (!$("menu").contains(e.target as Node)) $("menu").hidden = true;
 });
+$("empty-open").onclick = (e) => {
+  e.stopPropagation();
+  templateMenu($("empty-open"));
+};
 $("new-tab").onclick = (e) => {
   e.stopPropagation();
   templateMenu($("new-tab"));
@@ -1742,6 +1789,7 @@ async function openInEditor(ws: string, rel: string, line?: number) {
     if (id) {
       activeTab = id;
       await reload();
+      showTab(id);
     }
   } catch (e) {
     toast(e);
