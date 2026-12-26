@@ -5,6 +5,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { marked } from "marked";
 import { el } from "./ext";
+import { getSetting } from "./settings";
 import { t } from "./i18n";
 
 export type PreviewKind = "image" | "video" | "audio" | "pdf" | "markdown";
@@ -129,14 +130,20 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
       page.classList.toggle("pv-code", st.mode === "code");
     };
     const save = async () => {
-      if (st.draft == null || st.draft === st.base) return;
+      window.clearTimeout(st.timer);
+      const text = st.draft;
+      if (text == null || text === st.base) return;
       try {
-        await invoke("write_text", { path: abs, text: st.draft, base: st.base });
-        st.base = st.draft;
-        st.draft = null;
+        await invoke("write_text", { path: abs, text, base: st.base });
+        st.base = text;
+        // More may have been typed meanwhile.
+        if (st.draft === text) st.draft = null;
+        st.failed = false;
         sync();
       } catch (e) {
-        h.toast(e);
+        // Saving by itself, once is enough.
+        if (!st.failed || !getSetting("autosave")) h.toast(e);
+        st.failed = true;
       }
     };
     const show = () => {
@@ -150,6 +157,8 @@ export async function renderPreview(host: HTMLElement, abs: string, h: PreviewHo
         ta.oninput = () => {
           st.draft = ta.value;
           sync();
+          window.clearTimeout(st.timer);
+          if (getSetting("autosave")) st.timer = window.setTimeout(save, 1000);
         };
         ta.onkeydown = (e) => {
           if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
@@ -215,6 +224,9 @@ interface MdState {
   mode: "view" | "code";
   base: string | null;
   draft: string | null;
+  /// Saving by itself, a moment after the last key.
+  timer?: number;
+  failed?: boolean;
 }
 const mdStates = new Map<string, MdState>();
 function mdState(abs: string): MdState {
@@ -229,6 +241,7 @@ export function previewDirty(abs: string): boolean {
 }
 /// Forget a closed preview's state.
 export function forgetPreview(abs: string) {
+  window.clearTimeout(mdStates.get(abs)?.timer);
   mdStates.delete(abs);
 }
 

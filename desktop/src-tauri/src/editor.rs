@@ -257,6 +257,24 @@ mod tests {
         assert_eq!(std::fs::read_dir(cfg.join("recovered")).unwrap().count(), 1);
         kill_tab(&b, "t").unwrap();
         wait("closed", &|| swaps().is_empty());
+
+        // By itself, switched with vim open.
+        start();
+        kind("iD ");
+        wait("typed", &dirty);
+        std::thread::sleep(Duration::from_millis(1600));
+        assert_eq!(text(), "C A one\n", "off: only when asked");
+        deck::vimrc::write_options(&cfg, true, &[]).unwrap();
+        kind("E ");
+        wait("saved while typing", &|| text() == "D E C A one\n" && !dirty());
+        // Something else wrote the file: never over it.
+        std::fs::write(&file, "from outside\n").unwrap();
+        kind("F ");
+        std::thread::sleep(Duration::from_millis(1800));
+        assert_eq!(text(), "from outside\n");
+        assert!(dirty());
+        kill_tab(&b, "t").unwrap();
+        wait("closed", &|| !swaps().iter().any(swap::alive));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

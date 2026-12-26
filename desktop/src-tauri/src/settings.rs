@@ -66,13 +66,37 @@ pub fn get_settings() -> Result<Value, String> {
 
 #[tauri::command]
 pub fn set_settings(settings: Value) -> Result<(), String> {
-    save(&deck::config::config_dir(), &settings)
+    let dir = deck::config::config_dir();
+    save(&dir, &settings)?;
+    for_vim(&dir, &settings)
+}
+
+/// The settings vim follows (Settings → Editor).
+fn for_vim(dir: &Path, settings: &Value) -> Result<(), String> {
+    let types: Vec<(String, String)> = settings["syntax"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| Some((x["ext"].as_str()?.to_string(), x["lang"].as_str()?.to_string())))
+        .collect();
+    deck::vimrc::write_options(dir, settings["autosave"] == true, &types).map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vim_follows_them() {
+        let d = scratch("vim");
+        for_vim(&d, &json!({"autosave": true, "syntax": [{"ext": ".Foo", "lang": "python"}, {"ext": 1}]})).unwrap();
+        assert!(d.join("vim/autosave").exists());
+        assert_eq!(fs::read_to_string(d.join("vim/filetypes")).unwrap(), "foo python\n");
+        for_vim(&d, &json!({})).unwrap();
+        assert!(!d.join("vim/autosave").exists() && !d.join("vim/filetypes").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("deck-desktop-settings-{name}-{}", std::process::id()));

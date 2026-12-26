@@ -72,6 +72,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🔔 **macOS notifications** when an agent finishes or needs you, with their own settings.
 - 🗃️ **Groups of projects** (Work, Personal…) that you name, fold and drag.
 - 🔌 **Ports by branch**: which workspace has a server listening.
+- 💾 **Autosave** if you want it (Settings → Editor), in vim, Neovim and Markdown, and **vim colors for more languages**: Svelte, MDX, Prisma, Elixir, WGSL, and any other you add.
 - 🔗 **Clickable links** in the consoles, opened in your browser.
 - 🎨 **An icon and a color for each project** (right-click it).
 - ⌨️ **Your shortcuts.** Change any of them in Settings (`⌘,`).

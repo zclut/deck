@@ -13,6 +13,7 @@ mod chat;
 mod notify;
 mod images;
 mod ports;
+mod syntax;
 mod typed;
 mod scm_cmds;
 
@@ -320,6 +321,12 @@ pub(crate) fn start_with(b: &Backend, id: String, rows: u16, cols: u16, edit: im
         .ok_or(tr("tab not found", "pestaña no encontrada"))?;
     let mut tab = tab.clone();
     edit(&mut tab)?;
+    if matches!(tab.kind, TabKind::Editor { .. }) {
+        // Without it vim still opens, only plainer.
+        if let Ok(l) = deck::vimrc::with_added(&tab.launch, &b.config_dir) {
+            tab.launch = l;
+        }
+    }
     let (spec, _) = hooks::spawn_spec(ws, &tab, &b.socket, b.claude_settings.as_deref(), &b.deck);
     b.sessions.lock().unwrap().insert(id.clone(), None);
     let talk = chat::Talk { session: None, started: Some(std::time::SystemTime::now()) };
@@ -857,7 +864,7 @@ fn main() {
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
             fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
             editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model, chat::chat_titles, ports::ports_list,
-            images::image_save,
+            images::image_save, syntax::syntax_list, syntax::syntax_add,
             notify::notify_show, notify::notify_status, notify::notify_settings,
             chat::chat_send,
             integrations::integrations_list, integrations::integrations_presets, integrations::integrations_save,

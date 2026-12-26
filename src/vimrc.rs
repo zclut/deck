@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::model::Launch;
+
 pub const FILE: &str = "vimrc";
 
 /// Colors from the terminal's 16-color theme (the default colorscheme), so
@@ -56,6 +58,88 @@ pub fn for_editor(editor: &str, config_dir: &Path, home: Option<&Path>) -> Resul
     Ok(Some(path))
 }
 
+// ── what deck adds to any vim it opens ──────────────────────────────────
+
+/// Saving by itself and more colors: a script of deck's, loaded next to the
+/// user's own config. It lives in this folder of deck's config, with
+/// `autosave` (there: on), `filetypes` and the user's own `syntax/`.
+pub const ADDED: &str = "vim";
+
+const SCRIPTS: [(&str, &str); 6] = [
+    ("deck.vim", include_str!("vim/deck.vim")),
+    ("more/syntax/svelte.vim", include_str!("vim/svelte.vim")),
+    ("more/syntax/mdx.vim", include_str!("vim/mdx.vim")),
+    ("more/syntax/prisma.vim", include_str!("vim/prisma.vim")),
+    ("more/syntax/wgsl.vim", include_str!("vim/wgsl.vim")),
+    ("more/syntax/elixir.vim", include_str!("vim/elixir.vim")),
+];
+
+/// Runs vim (or neovim)?
+fn is_vim_like(command: &str) -> bool {
+    is_vim(command) || Path::new(command).file_name().is_some_and(|n| n == "nvim")
+}
+
+/// `launch` with deck's script, if it opens vim; else as it is.
+pub fn with_added(launch: &Launch, config_dir: &Path) -> Result<Launch> {
+    let dir = config_dir.join(ADDED);
+    // In vim's quotes: any path is fine.
+    let load = format!("execute 'source' fnameescape('{}')", dir.join("deck.vim").to_string_lossy().replace('\'', "''"));
+    let new = match launch {
+        Launch::Program { command, args } if is_vim_like(command) => {
+            let args = ["--cmd".to_string(), load].into_iter().chain(args.iter().cloned()).collect();
+            Launch::Program { command: command.clone(), args }
+        }
+        Launch::ShellCommand { line, env } => match line.split_once(' ') {
+            Some((bin, rest)) if is_vim_like(bin) => {
+                Launch::ShellCommand { line: format!("{bin} --cmd {} {rest}", crate::git::shell_quote(&load)), env: env.clone() }
+            }
+            _ => return Ok(launch.clone()),
+        },
+        _ => return Ok(launch.clone()),
+    };
+    for (name, text) in SCRIPTS {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            std::fs::create_dir_all(path.parent().expect("in dir"))?;
+            std::fs::write(&path, text)?;
+        }
+    }
+    Ok(new)
+}
+
+/// Languages are the names of vim's syntax files.
+pub fn is_language(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// What the open vims read: does it save by itself, and the language of
+/// each file ending (or whole name).
+pub fn write_options(config_dir: &Path, autosave: bool, types: &[(String, String)]) -> Result<()> {
+    let dir = config_dir.join(ADDED);
+    let put = |name: &str, text: Option<String>| -> Result<()> {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok() == text {
+            return Ok(());
+        }
+        match text {
+            Some(t) => {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(&path, t)?;
+            }
+            None => std::fs::remove_file(&path)?,
+        }
+        Ok(())
+    };
+    put("autosave", autosave.then(String::new))?;
+    let lines: String = types
+        .iter()
+        .map(|(e, l)| (e.trim().trim_start_matches(['*', '.']).to_lowercase(), l))
+        .filter(|(e, l)| !e.is_empty() && !e.contains(char::is_whitespace) && is_language(l))
+        .map(|(e, l)| format!("{e} {l}\n"))
+        .collect();
+    put("filetypes", (!lines.is_empty()).then_some(lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +156,60 @@ mod tests {
         assert_eq!(for_editor("nvim", &cfg.0, Some(&home.0)).unwrap(), None);
         std::fs::write(home.0.join(".vimrc"), "").unwrap();
         assert_eq!(for_editor("vim", &cfg.0, Some(&home.0)).unwrap(), None, "the user's own config wins");
+    }
+
+    fn run_vim(cfg: &Path, rc: &Path, file: &Path, command: &str) {
+        let base = Launch::Program { command: "/usr/bin/vim".into(), args: vec![file.to_string_lossy().into_owned()] };
+        let Launch::Program { command: vim, args } = with_added(&base, cfg).unwrap() else { panic!() };
+        let mut c = std::process::Command::new(vim);
+        c.args(["-es", "-N", "-i", "NONE", "-u"]).arg(rc).args(args).args(["-c", command, "-c", "qa!"]);
+        c.env("TERM", "xterm-256color").stdin(std::process::Stdio::null()).output().unwrap();
+    }
+
+    #[test]
+    fn more_colors_in_a_real_vim() {
+        if !Path::new("/usr/bin/vim").exists() || !cfg!(target_os = "macos") {
+            return;
+        }
+        let cfg = TempDir::new();
+        let cfg = cfg.0.join("it's, a dir");
+        std::fs::create_dir_all(cfg.join("vim/syntax")).unwrap();
+        let home = TempDir::new();
+        let rc = for_editor("vim", &cfg, Some(&home.0)).unwrap().unwrap();
+        std::fs::write(cfg.join("vim/syntax/mine.vim"), "syntax keyword mineWord hello\nlet b:current_syntax = 'mine'\n").unwrap();
+        write_options(&cfg, false, &[(".foo".into(), "python".into()), ("*.bar".into(), "mine".into()), ("Buildfile".into(), "make".into()), ("x".into(), "a b".into())]).unwrap();
+        let look = |name: &str, text: &str, at: (u32, u32)| {
+            let f = home.0.join(name);
+            std::fs::write(&f, text).unwrap();
+            let id = format!("call writefile([&filetype . ' ' . get(b:, 'current_syntax', '-') . ' ' . synIDattr(synID({}, {}, 1), 'name')], '{}')", at.0, at.1, home.0.join("o").display());
+            let _ = std::fs::remove_file(home.0.join("o"));
+            run_vim(&cfg, &rc, &f, &id);
+            std::fs::read_to_string(home.0.join("o")).unwrap_or_default().trim().to_string()
+        };
+        assert_eq!(look("a.foo", "def x(): pass", (1, 1)), "python python pythonStatement", "mapped by the user");
+        assert_eq!(look("a.bar", "hello", (1, 1)), "mine mine mineWord", "a syntax file of the user's");
+        assert_eq!(look("Buildfile", "a: b", (1, 1)), "make make makeTarget");
+        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  const a: number = 1;\n</script>\n{#if a}<b on:click={go}>x</b>{/if}\n", (4, 2)), "svelte svelte svelteBlock");
+        assert_eq!(look("a.svelte", "<script lang=\"ts\">\n  interface A { b: number }\n</script>\n", (2, 3)), "svelte svelte typescriptInterfaceKeyword");
+        assert_eq!(look("schema.prisma", "model User {\n  id Int @id\n}\n", (2, 6)), "prisma prisma prismaType");
+        assert_eq!(look("a.mdx", "import A from 'a'\n\n# Hi\n\n<A b=\"c\" />\n", (5, 2)), "mdx mdx mdxTagName");
+        assert_eq!(look("a.ex", "defmodule A.B do\nend\n", (1, 1)), "elixir elixir elixirDefine");
+        assert_eq!(look("a.wgsl", "fn main() {}\n", (1, 1)), "wgsl wgsl wgslKeyword");
+        assert_eq!(look("a.rs", "fn main() {}\n", (1, 1)), "rust rust rustKeyword", "vim's own as always");
+    }
+
+    #[test]
+    fn only_vim_gets_the_script() {
+        let cfg = TempDir::new();
+        let sh = |line: &str| Launch::ShellCommand { line: line.into(), env: vec![] };
+        assert_eq!(with_added(&sh("code -w 'a'"), &cfg.0).unwrap(), sh("code -w 'a'"));
+        assert_eq!(with_added(&Launch::Shell, &cfg.0).unwrap(), Launch::Shell);
+        assert!(!cfg.0.join(ADDED).exists());
+        let Launch::ShellCommand { line, .. } = with_added(&sh("nvim -p 'a b'"), &cfg.0).unwrap() else { panic!() };
+        assert!(line.starts_with("nvim --cmd ") && line.ends_with(" -p 'a b'"), "{line}");
+        write_options(&cfg.0, true, &[]).unwrap();
+        assert!(cfg.0.join("vim/autosave").exists());
+        write_options(&cfg.0, false, &[]).unwrap();
+        assert!(!cfg.0.join("vim/autosave").exists() && !cfg.0.join("vim/filetypes").exists());
     }
 }
