@@ -145,8 +145,18 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
 #new-tab { flex: none; }
 @container (max-width: 420px) { #cmd-btn .lbl { display: none; } #cmd-btn { padding: 3px 8px; } }
 #cmd-btn:hover, #cmd-btn.on { color: var(--text); }
+/* the first saved command, with the rest behind its arrow */
+#cmd-first { flex: none; display: flex; margin: 0 4px 4px 0; border: 1px solid var(--line-2); border-radius: 6px; font-size: 12px; overflow: hidden; }
+#cmd-first[hidden] { display: none; }
+#cmd-first button { display: flex; align-items: center; gap: 6px; padding: 3px 9px; border: 0; border-radius: 0; color: var(--text-2); background: none; }
+#cmd-first button:hover { color: var(--text); background: var(--bg-3); }
+#cmd-first .play { font-size: 8px; color: var(--ok); }
+#cmd-first .nm { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cmd-first #cmd-all { padding: 3px 7px; border-left: 1px solid var(--line-2); }
+@container (max-width: 560px) { #cmd-first .nm { max-width: 70px; } #cmd-btn .lbl { display: none; } }
+.cmd-list .item.dragging { background: var(--bg-3); opacity: .85; }
 /* new saved command */
-.cmd-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 10px; width: 380px; }
+.cmd-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 10px; width: 440px; }
 .cmd-form .cf-head { display: flex; align-items: center; gap: 10px; }
 .cmd-form .cf-badge { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }

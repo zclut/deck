@@ -734,6 +734,7 @@ function selectWs(path: string) {
 // ── tabs + terminal ─────────────────────────────────────────────────────
 
 function renderTabs() {
+  if (activeWs !== commandsWs) loadCommands();
   const bar = $("tabs");
   bar.replaceChildren();
   const w = currentWs();
@@ -1012,21 +1013,62 @@ function placeMenu(m: HTMLElement, anchor: HTMLElement) {
   m.style.left = `${Math.max(8, r.right - m.offsetWidth)}px`;
 }
 
+/// The active workspace's commands, in the user's order (the setting
+/// "commandOrder"; new ones go last).
+let commands: SavedCmd[] = [];
+let commandsWarning: string | null = null;
+let commandsWs: string | null = null;
+
+async function loadCommands() {
+  const ws = activeWs;
+  commandsWs = ws;
+  let list: SavedCmd[] = [];
+  let warning: string | null = null;
+  if (ws) {
+    try {
+      ({ commands: list, warning } = await invoke<{ commands: SavedCmd[]; warning: string | null }>("commands_list", { path: ws }));
+    } catch (e) {
+      toast(e);
+    }
+  }
+  if (ws !== activeWs) return; // another one was opened meanwhile
+  const order = getSetting<string[]>("commandOrder") ?? [];
+  const at = (c: SavedCmd) => (order.indexOf(c.name) + order.length + 1) % (order.length + 1);
+  commands = list.map((c, i) => ({ c, i })).sort((x, y) => at(x.c) - at(y.c) || x.i - y.i).map((x) => x.c);
+  commandsWarning = warning;
+  drawFirstCommand();
+}
+
+/// The first one is a click away; the arrow has the rest.
+function drawFirstCommand() {
+  const c = commands[0];
+  $("cmd-first").hidden = !c;
+  if (!c) return;
+  const b = $("cmd-run");
+  b.replaceChildren(el("span", "play", "▶"), el("span", "nm", c.name));
+  b.title = c.run;
+  b.onclick = () => runCommand(c.name);
+}
+
+async function saveCommandOrder(names: string[]) {
+  // Those of other projects keep their place, after these.
+  const rest = (getSetting<string[]>("commandOrder") ?? []).filter((n) => !names.includes(n));
+  commands = names.map((n) => commands.find((c) => c.name === n)!);
+  drawFirstCommand();
+  await setSetting("commandOrder", [...names, ...rest]).catch(toast);
+}
+
 async function commandsMenu(anchor: HTMLElement) {
   if (!activeWs) return toast(t("Pick a workspace first", "Elige un workspace primero"));
   const m = $("menu");
-  let list: SavedCmd[] = [];
-  let warning: string | null = null;
-  try {
-    ({ commands: list, warning } = await invoke<{ commands: SavedCmd[]; warning: string | null }>("commands_list", { path: activeWs }));
-  } catch (e) {
-    toast(e);
-  }
+  await loadCommands();
   m.replaceChildren();
   const ORIGIN = { global: "", project: t("project", "proyecto"), repo: ".deck.toml" };
-  for (const c of list) {
+  const list = el("div", "cmd-list");
+  for (const c of commands) {
     const it = el("div", "item");
     it.title = c.run;
+    it.dataset.name = c.name;
     it.append(el("span", "ico muted", "›"), el("span", "", c.name));
     if (ORIGIN[c.origin]) it.append(el("span", "sub", ORIGIN[c.origin]));
     it.append(el("span", "run", c.run));
@@ -1034,10 +1076,13 @@ async function commandsMenu(anchor: HTMLElement) {
       m.hidden = true;
       runCommand(c.name);
     };
-    m.append(it);
+    dragCommand(it, list);
+    list.append(it);
   }
-  if (!list.length) m.append(el("div", "menu-empty", t("No saved commands yet", "Aún no hay comandos guardados")));
-  if (warning) m.append(el("div", "sep", warning));
+  m.append(list);
+  if (!commands.length) m.append(el("div", "menu-empty", t("No saved commands yet", "Aún no hay comandos guardados")));
+  if (commands.length > 1) m.append(el("div", "menu-empty", t("Drag to reorder: the first one shows in the bar", "Arrastra para ordenar: el primero sale en la barra")));
+  if (commandsWarning) m.append(el("div", "sep", commandsWarning));
   m.append(el("div", "sep"));
   const add = el("div", "item");
   add.append(el("span", "ico muted", "+"), el("span", "", t("New command…", "Nuevo comando…")));
@@ -1047,6 +1092,43 @@ async function commandsMenu(anchor: HTMLElement) {
   };
   m.append(add);
   placeMenu(m, anchor);
+}
+
+/// Move a command in the list by dragging it.
+function dragCommand(it: HTMLElement, list: HTMLElement) {
+  it.onpointerdown = (down) => {
+    if (down.button !== 0) return;
+    let moved = false;
+    const move = (e: PointerEvent) => {
+      if (!moved && Math.abs(e.clientY - down.clientY) < 5) return;
+      if (!moved) it.classList.add("dragging");
+      moved = true;
+      const others = [...list.children].filter((x) => x !== it) as HTMLElement[];
+      const next = others.find((x) => {
+        const r = x.getBoundingClientRect();
+        return e.clientY < r.top + r.height / 2;
+      });
+      if ((next ?? null) !== it.nextElementSibling) list.insertBefore(it, next ?? null);
+    };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      it.classList.remove("dragging");
+      if (!moved) return;
+      // The click that ends the drag must not run anything.
+      const stop = (e: Event) => {
+        e.stopPropagation();
+        e.preventDefault();
+      };
+      addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => removeEventListener("click", stop, true), 50);
+      saveCommandOrder([...list.children].map((x) => (x as HTMLElement).dataset.name!));
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  };
 }
 
 function commandForm(anchor: HTMLElement) {
@@ -1076,31 +1158,36 @@ function commandForm(anchor: HTMLElement) {
   const save = el("button", "primary") as HTMLButtonElement;
   save.append(t("Save and run", "Guardar y ejecutar"), el("kbd", "", "⏎"));
   const cancel = el("button", "");
-  cancel.append(t("Cancel", "Cancelar"), el("kbd", "", "esc"));
-  const sync = () => (save.disabled = !name.value.trim() || !run.value.trim());
+  cancel.append(t("Cancel", "Cancelar"));
+  cancel.title = "esc";
+  const only = el("button", "") as HTMLButtonElement;
+  only.append(t("Save", "Guardar"), el("kbd", "", "⌘⏎"));
+  const sync = () => (save.disabled = only.disabled = !name.value.trim() || !run.value.trim());
   sync();
-  const go = async () => {
+  const go = async (launch: boolean) => {
     if (save.disabled) return (name.value.trim() ? run : name).focus();
     try {
       await invoke("command_add", { name: name.value, run: run.value });
       m.hidden = true;
-      runCommand(name.value.trim());
+      await loadCommands();
+      if (launch) runCommand(name.value.trim());
     } catch (e) {
       toast(e);
     }
   };
-  save.onclick = go;
+  save.onclick = () => go(true);
+  only.onclick = () => go(false);
   cancel.onclick = () => (m.hidden = true);
   for (const i of [name, run]) {
     i.oninput = sync;
     i.onkeydown = (e) => {
-      if (e.key === "Enter") i === name && !run.value.trim() ? run.focus() : go();
+      if (e.key === "Enter") i === name && !run.value.trim() ? run.focus() : go(!e.metaKey && !e.ctrlKey);
       else if (e.key === "Escape") m.hidden = true;
       e.stopPropagation();
     };
   }
   const foot = el("div", "cf-foot");
-  foot.append(el("span", "grow", t("Saved in config.toml", "Guardado en config.toml")), cancel, save);
+  foot.append(el("span", "grow", t("Saved in config.toml", "Guardado en config.toml")), cancel, only, save);
 
   f.append(head, nameRow, runRow, foot);
   m.append(f);
@@ -1110,8 +1197,15 @@ function commandForm(anchor: HTMLElement) {
 
 $("cmd-btn").onclick = (e) => {
   e.stopPropagation();
-  commandsMenu($("cmd-btn"));
+  if (!activeWs) return toast(t("Pick a workspace first", "Elige un workspace primero"));
+  commandForm($("cmd-btn"));
 };
+$("cmd-all").onclick = (e) => {
+  e.stopPropagation();
+  commandsMenu($("cmd-first"));
+};
+// config.toml may have been edited meanwhile, here or in the terminal app.
+window.addEventListener("focus", () => activeWs && loadCommands());
 
 async function closeTab(id: string) {
   const info = findTab(id);

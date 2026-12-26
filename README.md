@@ -93,7 +93,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🦾 **Bots.** An agent plus a prompt (and model) that you run with one key or click.
 - ⏰ **Automations.** Run a bot or a shell command every N minutes or hours, daily, on weekdays or by cron. They run while Deck is open, and only one open Deck runs the schedule.
 - 📊 **Plan usage** of Claude and Codex: how much of the 5-hour and weekly limits is used and when each resets. Read with the agents' own logins.
-- 💾 **Saved commands**, globally or per repo with `.deck.toml`.
+- 💾 **Saved commands**, the first one a click away in the tab bar, globally or per repo with `.deck.toml`.
 - 🌍 **English or Spanish**, following your system unless you choose.
 
 ## Install

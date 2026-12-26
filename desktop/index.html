@@ -37,7 +37,11 @@
               <button id="view-chat" type="button">Chat</button>
               <button id="view-term" type="button">Terminal</button>
             </div>
-            <button id="cmd-btn" title="Comandos personalizados" data-en-title="Custom commands"><span class="plus">+</span><span class="lbl" data-en="Command">Comando</span></button>
+            <div id="cmd-first" hidden>
+              <button id="cmd-run" type="button"></button>
+              <button id="cmd-all" type="button" title="Todos los comandos" data-en-title="All commands">▾</button>
+            </div>
+            <button id="cmd-btn" title="Nuevo comando" data-en-title="New command"><span class="plus">+</span><span class="lbl" data-en="Command">Comando</span></button>
           </div>
           <div id="term-host"></div>
           <div id="chat-host" hidden></div>

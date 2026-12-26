@@ -51,6 +51,11 @@ pub fn command_add(b: State<Backend>, name: String, run: String) -> Res<()> {
     if name.is_empty() || run.is_empty() {
         return Err(tr("the name and the command can't be empty", "el nombre y el comando no pueden estar vacíos").into());
     }
+    // They are run by name.
+    let (cfg, _) = config::load(&b.config_dir);
+    if cfg.commands.iter().any(|c| c.project.is_none() && c.name == name) {
+        return Err(tr("there is already a command with that name", "ya hay un comando con ese nombre").into());
+    }
     config::append_command(&b.config_dir, name, run).map(|_| ()).map_err(err)
 }
 
