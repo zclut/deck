@@ -1,7 +1,6 @@
 //! The ports being listened on by programs that run inside a workspace,
 //! whoever started them (a console here or any other).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -50,17 +49,14 @@ fn listening(out: &str) -> Vec<(u32, String, u16)> {
     all
 }
 
-/// `lsof -d cwd -Fpn` → where each process runs.
-fn folders(out: &str) -> BTreeMap<u32, PathBuf> {
-    let (mut pid, mut all) = (0, BTreeMap::new());
-    for l in out.lines() {
-        if let Some(p) = l.strip_prefix('p') {
-            pid = p.parse().unwrap_or(0);
-        } else if let Some(n) = l.strip_prefix('n') {
-            all.insert(pid, PathBuf::from(n));
-        }
-    }
-    all
+/// The folder a process runs in, asked to the system.
+fn folder(pid: u32) -> Option<PathBuf> {
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    // SAFETY: a plain C struct, filled by the system up to its size.
+    let mut i: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut i).cast(), size) };
+    let path: Vec<u8> = i.pvi_cdir.vip_path.iter().flatten().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    (n == size && !path.is_empty()).then(|| PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path)))
 }
 
 /// The workspace `dir` is in: the deepest, as worktrees can be inside a repo.
@@ -85,11 +81,9 @@ pub async fn ports_list(b: State<'_, Backend>) -> Res<Vec<Port>> {
         if open.is_empty() {
             return vec![];
         }
-        let pids: Vec<String> = open.iter().map(|o| o.0.to_string()).collect();
-        let at = folders(&lsof(&["-a", "-d", "cwd", "-p", &pids.join(","), "-Fpn"]));
         let mut all: Vec<Port> = open
             .into_iter()
-            .filter_map(|(pid, program, port)| Some(Port { ws: owner(at.get(&pid)?, &spaces)?.clone(), port, program }))
+            .filter_map(|(pid, program, port)| Some(Port { ws: owner(&folder(pid)?, &spaces)?.clone(), port, program }))
             .collect();
         all.sort_by(|a, b| (&a.ws, a.port).cmp(&(&b.ws, b.port)));
         // A server and its workers share the port.
@@ -108,7 +102,6 @@ mod tests {
     fn reads_lsof() {
         let out = "p10\ncnode\nf3\nn*:3000\nf4\nn[::1]:3000\np11\ncMy\\x20App\nf1\nn127.0.0.1:60000\nf2\nn127.0.0.1:8080\n";
         assert_eq!(listening(out), [(10, "node".into(), 3000), (11, "My App".into(), 8080)]);
-        assert_eq!(folders("p10\nfcwd\nn/a/b\n")[&10], Path::new("/a/b"));
         let s = [("/r".into(), "main".into()), ("/r/wt/x".into(), "x".into())];
         assert_eq!(owner(Path::new("/r/wt/x/web"), &s).unwrap(), Path::new("x"));
         assert_eq!(owner(Path::new("/r/web"), &s).unwrap(), Path::new("main"));
@@ -122,7 +115,7 @@ mod tests {
         let (me, port) = (std::process::id(), l.local_addr().unwrap().port());
         let open = listening(&lsof(&["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]));
         assert!(open.iter().any(|o| o.0 == me && o.2 == port));
-        let at = folders(&lsof(&["-a", "-d", "cwd", "-p", &me.to_string(), "-Fpn"]));
-        assert_eq!(at[&me], std::env::current_dir().unwrap().canonicalize().unwrap());
+        assert_eq!(folder(me).unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+        assert!(folder(u32::MAX).is_none());
     }
 }

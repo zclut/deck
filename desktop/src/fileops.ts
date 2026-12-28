@@ -474,9 +474,9 @@ async function finderDrops() {
 
 let empty: string[] = [];
 
-/// Ask for the workspace's empty folders (the tree is built from files).
-export async function loadEmptyDirs(ws: string) {
-  empty = await invoke<string[]>("fs_empty_dirs", { ws }).catch(() => []);
+/// The workspace's empty folders (the tree is built from files).
+export function setEmptyDirs(list: string[]) {
+  empty = list;
 }
 /// The empty folders, to add to the tree.
 export function emptyDirs(): string[] {

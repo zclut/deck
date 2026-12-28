@@ -11,9 +11,10 @@
 .scm-ib:hover { background: rgba(90, 93, 94, .31); color: var(--text); }
 .scm-ib.on { background: rgba(90, 93, 94, .45); color: var(--text); }
 .scm-progress { height: 2px; flex: none; overflow: hidden; position: relative; }
-.scm-progress.on::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--accent);
+.scm-progress.on::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 30%; background: var(--accent);
   animation: scm-progress 1s linear infinite; }
-@keyframes scm-progress { from { left: -30%; } to { left: 100%; } }
+/* With `transform` the system moves it by itself; `left` repainted the page every frame. */
+@keyframes scm-progress { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 .scm-body { flex: 1; overflow-y: auto; min-height: 0; padding-bottom: 20px; }
 
 .scm-input { position: relative; margin: 4px 8px 6px; }

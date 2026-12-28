@@ -21,6 +21,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .args(args)
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Looking never writes the index: it would get in the way of an
+        // agent's git, and be one more change to look at.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .context(tr("could not run git (is it installed?)", "no pude ejecutar git (¿está instalado?)"))?;
     if !out.status.success() {
@@ -192,17 +195,25 @@ pub fn delete_branch(repo: &Path, branch: &str) -> Result<()> {
 /// Status of the checkout at `dir`: changes with line counts, branch,
 /// ahead/behind and ignored paths.
 pub fn status(dir: &Path) -> Result<GitStatus> {
+    let mut s = brief_status(dir)?;
+    let ignored = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]).unwrap_or_default();
+    s.ignored = ignored.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    Ok(s)
+}
+
+/// `status` without the ignored paths. Lines are only counted where there
+/// is something to count.
+pub fn brief_status(dir: &Path) -> Result<GitStatus> {
     let mut s = side::parse_status(&git(dir, &["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all"])?);
-    let unstaged = git(dir, &["diff", "--numstat", "-z"]).unwrap_or_default();
-    side::apply_numstat(&mut s, ChangeSection::Unstaged, &side::parse_numstat(&unstaged));
-    let staged = git(dir, &["diff", "--cached", "--numstat", "-z"]).unwrap_or_default();
-    side::apply_numstat(&mut s, ChangeSection::Staged, &side::parse_numstat(&staged));
+    for (section, args) in [(ChangeSection::Unstaged, &["diff", "--numstat", "-z"][..]), (ChangeSection::Staged, &["diff", "--cached", "--numstat", "-z"])] {
+        if s.changes.iter().any(|c| c.section == section) {
+            side::apply_numstat(&mut s, section, &side::parse_numstat(&git(dir, args).unwrap_or_default()));
+        }
+    }
     for c in s.changes.iter_mut().filter(|c| c.section == ChangeSection::Untracked) {
         c.added = count_lines(&dir.join(&c.path));
         c.removed = c.added.map(|_| 0);
     }
-    let ignored = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]).unwrap_or_default();
-    s.ignored = ignored.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
     Ok(s)
 }
 
@@ -371,6 +382,35 @@ pub fn commit(dir: &Path, message: &str, all: bool) -> Result<String> {
     }
     git(dir, &["commit", "-q", "-m", message])?;
     Ok(git(dir, &["log", "-1", "--format=%h %s"])?.trim().to_string())
+}
+
+/// What a file tree shows of a repository.
+pub struct Listing {
+    /// Tracked and new files, plus the ignored ones outside ignored folders.
+    pub files: Vec<String>,
+    /// What git ignores (folders end in '/').
+    pub ignored: Vec<String>,
+    /// Repositories inside this one, not entered.
+    pub closed: Vec<String>,
+}
+
+/// `list_files` and `left_out` together, asking git each thing once. None
+/// outside a repository.
+pub fn listing(dir: &Path) -> Option<Listing> {
+    let ask = |args: &[&str]| git(dir, args);
+    let (all, ignored, gone) = std::thread::scope(|s| {
+        let ignored = s.spawn(|| ask(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]));
+        let gone = s.spawn(|| ask(&["ls-files", "-z", "--deleted"]));
+        let all = ask(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+        (all, ignored.join().unwrap().unwrap_or_default(), gone.join().unwrap().unwrap_or_default())
+    });
+    let all = all.ok()?;
+    let split = |s: &'_ str| s.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let ignored: Vec<String> = split(&ignored).into_iter().filter(|p| !p.ends_with(".DS_Store")).collect();
+    let mut seen: std::collections::HashSet<&str> = gone.split('\0').collect();
+    let files = all.split('\0').chain(ignored.iter().map(String::as_str)).filter(|p| !p.is_empty() && !p.ends_with('/') && seen.insert(p)).take(MAX_FILES).map(str::to_string).collect();
+    let closed = all.split('\0').filter_map(|p| p.strip_suffix('/')).map(str::to_string).collect();
+    Some(Listing { files, ignored, closed })
 }
 
 /// Most files listed for the palette.
@@ -631,6 +671,31 @@ mod tests {
         );
         assert_eq!(s.ignored, ["target/"]);
         assert!(status(&d.0).is_err());
+    }
+
+    /// The same as asking each thing on its own, with fewer runs of git.
+    #[test]
+    fn listing_is_all_a_tree_shows() {
+        let d = TempDir::new();
+        let r = repo(&d);
+        assert!(listing(&d.0).is_none());
+        std::fs::write(r.join(".gitignore"), "target/\n.env\n").unwrap();
+        std::fs::write(r.join(".env"), "x").unwrap();
+        for dir in ["target", "src", "inner"] {
+            std::fs::create_dir_all(r.join(dir)).unwrap();
+            std::fs::write(r.join(dir).join("x"), "x").unwrap();
+        }
+        std::fs::remove_file(r.join("a.txt")).unwrap();
+        run(&r.join("inner"), &["init", "-q"]);
+        run(&r.join("inner"), &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let l = listing(&r).unwrap();
+        let mut before: Vec<_> = list_files(&r).iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.ends_with('/')).collect();
+        let mut files = l.files.clone();
+        before.sort();
+        files.sort();
+        assert_eq!(files, before);
+        assert_eq!(files, [".env", ".gitignore", "src/x"]);
+        assert_eq!((l.ignored, l.closed), left_out(&r));
     }
 
     #[test]

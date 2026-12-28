@@ -621,6 +621,11 @@ export class Chat {
     }
   }
 
+  /// Something of it is coming or being asked.
+  active() {
+    return !this.loaded || !!this.busy || !!this.menu || this.pending.length > 0;
+  }
+
   async earlier() {
     if (this.reading || !this.cursor) return;
     this.reading = true;
@@ -743,8 +748,11 @@ function finishTool(d: HTMLElement, it: Item) {
 
 export function initChat(h: ChatHost) {
   host = h;
+  let n = 0;
   setInterval(() => {
-    if (shown && !document.hidden) shown.read();
+    if (!shown || document.hidden) return;
+    // At rest, little can be new.
+    if (shown.active() || ++n % 3 === 0) shown.read();
   }, 700);
 }
 

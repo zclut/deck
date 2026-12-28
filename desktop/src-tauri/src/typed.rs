@@ -30,6 +30,8 @@ pub struct Typed {
     state: AgentState,
     /// Size of `file` when its state was read.
     len: u64,
+    /// Looks without finding `file`.
+    misses: u32,
 }
 
 // ── processes ───────────────────────────────────────────────────────────
@@ -64,6 +66,10 @@ fn from_deck(i: &libc::proc_bsdinfo) -> bool {
     }
     false
 }
+
+/// Processes known not to be in a console of Deck, by pid and when each
+/// started: what they were started with never changes.
+type Others = HashMap<i32, u64>;
 
 type Words = Vec<Vec<u8>>;
 
@@ -106,16 +112,25 @@ fn claude_status(root: &Path, pid: i32) -> Option<Value> {
 }
 
 /// The agent in front of each console: tab → it.
-fn scan(before: &HashMap<String, Typed>) -> HashMap<String, Typed> {
+fn scan(before: &HashMap<String, Typed>, others: &mut Others) -> HashMap<String, Typed> {
     let mut pids = vec![0i32; 8192];
     // SAFETY: the system writes at most that many bytes.
     let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
     let me = unsafe { libc::getuid() };
     let mut all = HashMap::new();
+    let mut still = Others::new();
     for &pid in pids.iter().take(n.max(0) as usize) {
         let Some(i) = info(pid).filter(|i| i.pbi_uid == me && in_front(i)) else { continue };
+        let born = i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec;
+        if others.get(&pid) == Some(&born) {
+            still.insert(pid, born);
+            continue;
+        }
         let Some((args, env)) = started_with(pid) else { continue };
-        let Some(tab) = var(&env, TAB_ENV).map(|t| t.to_string_lossy().into_owned()) else { continue };
+        let Some(tab) = var(&env, TAB_ENV).map(|t| t.to_string_lossy().into_owned()) else {
+            still.insert(pid, born);
+            continue;
+        };
         if all.contains_key(&tab) || !from_deck(&i) {
             continue;
         }
@@ -124,14 +139,15 @@ fn scan(before: &HashMap<String, Typed>) -> HashMap<String, Typed> {
         if let Some(v) = claude_status(&root, pid) {
             let session = v["sessionId"].as_str().map(str::to_string);
             let state = claude_state(&v, old.map(|t| t.state));
-            all.insert(tab, Typed { agent: Agent::Claude, pid, root, session, file: None, state, len: 0 });
+            all.insert(tab, Typed { agent: Agent::Claude, pid, root, session, file: None, state, len: 0, misses: 0 });
         } else if is_codex(&args) {
             let root = var(&env, "CODEX_HOME").unwrap_or_else(|| chat::root("CODEX_HOME", ".codex"));
-            let mut t = old.cloned().unwrap_or(Typed { agent: Agent::Codex, pid, root, session: None, file: None, state: AgentState::Idle, len: 0 });
+            let mut t = old.cloned().unwrap_or(Typed { agent: Agent::Codex, pid, root, session: None, file: None, state: AgentState::Idle, len: 0, misses: 0 });
             t.follow_codex(UNIX_EPOCH + Duration::from_secs(i.pbi_start_tvsec));
             all.insert(tab, t);
         }
     }
+    *others = still;
     all
 }
 
@@ -150,7 +166,8 @@ impl Typed {
     /// Codex tells nothing about itself, but its conversation has when each
     /// turn starts and ends.
     fn follow_codex(&mut self, since: SystemTime) {
-        if self.file.is_none() {
+        // It has none until its first message: seldom looked for after a while.
+        if self.file.is_none() && (self.misses < 10 || self.misses.is_multiple_of(10)) {
             let open = ports::lsof(&["-p", &self.pid.to_string(), "-Ffn"]);
             let names = |fd: &str| {
                 let mut at = false;
@@ -166,7 +183,10 @@ impl Typed {
                 .find(|p| p.starts_with(self.root.join("sessions")) && p.extension().is_some_and(|e| e == "jsonl"))
                 .or_else(|| chat::codex_since(&self.root, names("cwd").first()?, since));
         }
-        let Some(file) = &self.file else { return };
+        let Some(file) = &self.file else {
+            self.misses += 1;
+            return;
+        };
         let len = std::fs::metadata(file).map_or(0, |m| m.len());
         if len != self.len {
             self.len = len;
@@ -188,10 +208,10 @@ pub fn alive(b: &Backend, id: &str) -> bool {
     pid.and_then(info).is_some_and(|i| in_front(&i))
 }
 
-fn look(app: &AppHandle) {
+fn look(app: &AppHandle, others: &mut Others) {
     let b = app.state::<Backend>();
     let before = b.typed.lock().unwrap().clone();
-    let mut now = scan(&before);
+    let mut now = scan(&before, others);
     if now.is_empty() && before.is_empty() {
         return;
     }
@@ -236,12 +256,13 @@ fn look(app: &AppHandle) {
 
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
+        let mut others = Others::new();
         loop {
             let b = app.state::<Backend>();
             if b.sessions.lock().unwrap().values().any(Option::is_none) {
-                look(&app);
+                look(&app, &mut others);
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(if b.awake() { 1 } else { 2 }));
         }
     });
 }
@@ -296,7 +317,7 @@ mod tests {
         let mut watch = |secs: u64| {
             let mut seen = vec![];
             for _ in 0..secs * 10 {
-                now = scan(&now);
+                now = scan(&now, &mut Others::new());
                 let s = now.get("t").map(|t| (t.agent, t.state, t.session.as_ref().is_some_and(|s| chat::claude_file(&t.root, s).is_some()) || t.file.is_some()));
                 if seen.last() != Some(&s) {
                     seen.push(s);
@@ -329,7 +350,7 @@ mod tests {
         put("/exit\r");
         println!("left       {:?}", watch(4));
         let t = std::time::Instant::now();
-        scan(&HashMap::new());
+        scan(&HashMap::new(), &mut Others::new());
         println!("a scan     {:?}", t.elapsed());
         write_frame(&mut c, &Request::Shutdown).unwrap();
     }

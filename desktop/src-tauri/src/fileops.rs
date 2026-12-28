@@ -200,18 +200,8 @@ const MAX_DIRS: usize = 2000;
 /// Empty folders of the workspace (the tree is built from files, so they
 /// would not show). In a repository ignored folders are left out, as
 /// git sees them; elsewhere hidden and build folders.
-pub fn empty_dirs(root: &Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
-        .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
-        .current_dir(root)
-        .stderr(std::process::Stdio::null())
-        .output();
-    let ignored: Option<std::collections::HashSet<PathBuf>> = match out {
-        Ok(o) if o.status.success() => Some(
-            String::from_utf8_lossy(&o.stdout).split('\0').filter_map(|p| p.strip_suffix('/')).map(PathBuf::from).collect(),
-        ),
-        _ => None,
-    };
+fn empty_dirs(root: &Path, ignored: Option<&[String]>) -> Vec<String> {
+    let ignored: Option<std::collections::HashSet<&Path>> = ignored.map(|l| l.iter().filter_map(|p| p.strip_suffix('/')).map(Path::new).collect());
     let skip = |rel: &Path, name: &str| match &ignored {
         Some(set) => name == ".git" || set.contains(rel),
         None => name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build"),
@@ -246,15 +236,14 @@ pub fn empty_dirs(root: &Path) -> Vec<String> {
 /// end in '/'), `closed` (other folders not read) and `kids`, the entries of
 /// each folder of `open` that is one of those or inside one. They are read a
 /// level at a time, when unfolded: node_modules can be huge.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Hash, serde::Serialize)]
 pub struct LeftOut {
     ignored: Vec<String>,
     closed: Vec<String>,
     kids: std::collections::BTreeMap<String, Vec<String>>,
 }
 
-pub fn left_out(root: &Path, open: &[String]) -> LeftOut {
-    let (ignored, closed) = deck::git::left_out(root);
+fn left_out(root: &Path, open: &[String], ignored: Vec<String>, closed: Vec<String>) -> LeftOut {
     let mut kids = std::collections::BTreeMap::new();
     let tops: Vec<&Path> = ignored.iter().filter_map(|p| p.strip_suffix('/')).chain(closed.iter().map(String::as_str)).map(Path::new).collect();
     for rel in open {
@@ -299,15 +288,37 @@ pub async fn fs_rename(ws: PathBuf, rel: String, name: String) -> Res<String> {
         .map_err(err)?
 }
 
-/// Empty folders, to show them in the tree.
-#[tauri::command]
-pub async fn fs_empty_dirs(ws: PathBuf) -> Res<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(move || empty_dirs(&ws)).await.map_err(err)
+/// Everything the tree of a workspace shows.
+#[derive(Debug, Hash, serde::Serialize)]
+pub struct Look {
+    files: Vec<String>,
+    left: LeftOut,
+    /// Empty folders.
+    empty: Vec<String>,
 }
 
+fn look(root: &Path, open: &[String]) -> Look {
+    if let Some(l) = deck::git::listing(root) {
+        let empty = empty_dirs(root, Some(&l.ignored));
+        return Look { files: l.files, left: left_out(root, open, l.ignored, l.closed), empty };
+    }
+    let files = deck::git::list_files(root).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let (ignored, closed) = deck::git::left_out(root);
+    Look { files, left: left_out(root, open, ignored, closed), empty: empty_dirs(root, None) }
+}
+
+/// The files of `ws`, with the folders in `open` unfolded, and a mark to
+/// ask with next time: None if nothing changed since `known`.
 #[tauri::command]
-pub async fn fs_left_out(ws: PathBuf, open: Vec<String>) -> Res<LeftOut> {
-    tauri::async_runtime::spawn_blocking(move || left_out(&ws, &open)).await.map_err(err)
+pub async fn fs_look(w: tauri::State<'_, crate::watch::Watcher>, ws: PathBuf, open: Vec<String>, known: Option<String>) -> Res<Option<(String, Look)>> {
+    let at = ws.clone();
+    let (look, open) = tauri::async_runtime::spawn_blocking(move || (look(&at, &open), open)).await.map_err(err)?;
+    w.ignores(&ws, &look.left.ignored, &open);
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (&ws, &look).hash(&mut h);
+    let mark = format!("{:x}", h.finish());
+    Ok((known.as_deref() != Some(&mark)).then_some((mark, look)))
 }
 
 /// To the Trash (it can be put back from Finder).
@@ -339,11 +350,11 @@ mod tests {
         }
         let open = ["node_modules", "node_modules/x", "src", "../bin", "node_modules/../../bin"].map(String::from);
         // Not a repository: hidden and build folders, closed.
-        let l = left_out(&s.ws(), &open);
+        let l = look(&s.ws(), &open).left;
         assert_eq!((l.ignored.len(), &l.closed[..]), (0, &[".hid".to_string(), "node_modules".into()][..]));
         s.write(".gitignore", "node_modules/\n.env\n");
         std::process::Command::new("git").args(["init", "-q"]).current_dir(s.ws()).output().unwrap();
-        let l = left_out(&s.ws(), &open);
+        let l = look(&s.ws(), &open).left;
         assert_eq!(l.ignored, [".env", "node_modules/"]);
         assert!(l.closed.is_empty());
         assert_eq!(l.kids.keys().collect::<Vec<_>>(), ["node_modules", "node_modules/x"], "only inside what was left out");
@@ -490,13 +501,13 @@ mod tests {
         std::fs::create_dir_all(s.ws().join("node_modules/x")).unwrap();
         std::fs::create_dir_all(s.ws().join(".hidden/x")).unwrap();
         // Not a repository: a walk.
-        assert_eq!(empty_dirs(&s.ws()), vec!["e1", "full/e2"]);
+        assert_eq!(look(&s.ws(), &[]).empty, vec!["e1", "full/e2"]);
         // A repository: git's view, ignored folders left out.
         let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(s.ws()).output();
         if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
             s.write(".gitignore", "ign/\n");
             std::fs::create_dir_all(s.ws().join("ign/x")).unwrap();
-            assert_eq!(empty_dirs(&s.ws()), vec![".hidden/x", "e1", "full/e2", "node_modules/x"]);
+            assert_eq!(look(&s.ws(), &[]).empty, vec![".hidden/x", "e1", "full/e2", "node_modules/x"]);
         }
     }
 

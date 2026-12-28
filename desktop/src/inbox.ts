@@ -39,6 +39,7 @@ export interface InboxHost {
 }
 
 let host: InboxHost;
+let timer = 0;
 let page: HTMLElement | null = null;
 const cards = new Map<string, Card>();
 
@@ -142,8 +143,6 @@ class Card {
 
 export function initInbox(h: InboxHost) {
   host = h;
-  // The consoles change without telling.
-  setInterval(() => !document.hidden && drawInbox(), 500);
 }
 
 export function renderInbox(into: HTMLElement) {
@@ -165,13 +164,20 @@ export function renderInbox(into: HTMLElement) {
   }
   page.append(head, bar, el("div", "ib-groups"), el("p", "ib-empty muted"));
   into.replaceChildren(page);
+  // The consoles change without telling: look while the page is shown.
+  clearInterval(timer);
+  timer = window.setInterval(() => {
+    if (!page?.isConnected) clearInterval(timer);
+    else if (!document.hidden) drawInbox();
+  }, 500);
   drawInbox();
 }
 
 /// Bring the page up to date without touching what did not change: an
 /// answer may be half written.
 export function drawInbox() {
-  if (!page?.isConnected) return;
+  // Hidden it stays in the document: it would take from a chat its box.
+  if (!page?.isConnected || !page.offsetParent) return;
   const agents = host.agents();
   for (const id of cards.keys()) if (!agents.some((a) => a.id === id)) cards.delete(id);
   const focus = document.activeElement as HTMLElement | null;

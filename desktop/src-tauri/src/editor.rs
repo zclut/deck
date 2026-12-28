@@ -202,6 +202,10 @@ mod tests {
             agents: Default::default(),
             talks: Default::default(),
             typed: Default::default(),
+            asleep: Default::default(),
+            typed_at: Default::default(),
+            seen: Default::default(),
+            nudge: Default::default(),
         };
         b.save(&projects, 0).unwrap();
 

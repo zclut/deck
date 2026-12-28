@@ -81,7 +81,7 @@ fn has_head(dir: &Path) -> bool {
 // ── status ───────────────────────────────────────────────────────────────
 
 pub fn status(dir: &Path) -> Result<Value> {
-    let s = git::status(dir)?;
+    let s = git::brief_status(dir)?;
     let changes: Vec<Value> = s
         .changes
         .iter()
@@ -96,18 +96,18 @@ pub fn status(dir: &Path) -> Result<Value> {
             })
         })
         .collect();
-    let head = has_head(dir);
-    let last = if head { git_in(dir, &["log", "-1", "--format=%B"]).unwrap_or_default().trim().to_string() } else { String::new() };
+    // It fails before the first commit.
+    let last = git_in(dir, &["log", "-1", "--format=%B"]).ok().map(|m| m.trim().to_string());
     let remotes: Vec<String> = git_in(dir, &["remote"]).unwrap_or_default().lines().map(str::to_string).collect();
-    let merging = git_in(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
+    let merging = crate::watch::git_dirs(dir).first().is_some_and(|g| g.join("MERGE_HEAD").exists());
     Ok(json!({
         "branch": s.branch,
         "upstream": s.upstream,
         "ahead": s.ahead,
         "behind": s.behind,
         "changes": changes,
-        "hasHead": head,
-        "lastMessage": last,
+        "hasHead": last.is_some(),
+        "lastMessage": last.unwrap_or_default(),
         "remotes": remotes,
         "merging": merging,
     }))

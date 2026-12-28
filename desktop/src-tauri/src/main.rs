@@ -16,13 +16,16 @@ mod images;
 mod ports;
 mod syntax;
 mod typed;
+mod watch;
 mod scm_cmds;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use deck::client::Client;
 use deck::i18n::tr;
@@ -51,6 +54,13 @@ struct Backend {
     talks: Mutex<HashMap<String, chat::Talk>>,
     /// Agents typed in a console, by tab.
     typed: Mutex<HashMap<String, typed::Typed>>,
+    /// The window can't be seen.
+    asleep: AtomicBool,
+    /// When something was last written in a console.
+    typed_at: Mutex<Option<Instant>>,
+    seen: Mutex<Seen>,
+    /// To the thread that gives the page what the daemon says.
+    nudge: Mutex<Option<mpsc::Sender<Msg>>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -62,7 +72,12 @@ fn err(e: impl std::fmt::Display) -> String {
 enum Msg {
     Daemon(Event),
     Gone,
+    /// The page looks at other consoles.
+    Looked,
 }
+
+/// Consoles being looked at; None: not told, any of them.
+type Seen = Option<HashSet<String>>;
 
 impl Backend {
     fn send(&self, req: &Request) -> Res<()> {
@@ -82,6 +97,21 @@ impl Backend {
             }
             state::Loaded::Broken(msg) => Err(msg),
         }
+    }
+
+    fn awake(&self) -> bool {
+        !self.asleep.load(Ordering::Relaxed)
+    }
+
+    /// How often consoles are drawn: every frame for who is using them, less
+    /// while an agent works on its own.
+    fn pace(&self) -> Duration {
+        let using = self.typed_at.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        Duration::from_millis(match (self.awake(), using) {
+            (true, true) => 16,
+            (true, false) => 66,
+            (false, _) => 400,
+        })
     }
 
     fn save(&self, projects: &[Project], active: usize) -> Res<()> {
@@ -244,17 +274,35 @@ fn section_str(s: ChangeSection) -> &'static str {
 
 // ── commands ─────────────────────────────────────────────────────────────
 
+type Gaps = HashMap<PathBuf, (u32, u32)>;
+
+/// Projects with the worktrees git has, and how far each branch is from its
+/// base, folder by folder. Every repository is asked at the same time.
+fn synced(mut projects: Vec<Project>) -> (Vec<Project>, VecDeque<Gaps>) {
+    let gaps = thread::scope(|s| {
+        let all: Vec<_> = projects
+            .iter_mut()
+            .flat_map(|p| &mut p.folders)
+            .map(|f| {
+                s.spawn(move || {
+                    if let Ok(list) = git::worktrees(&f.repo_path) {
+                        state::sync_folder(f, &list);
+                    }
+                    branches::gaps(&f.repo_path, &f.workspaces)
+                })
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap_or_default()).collect()
+    });
+    (projects, gaps)
+}
+
 /// Projects → folders → workspaces → tabs, with each tab's live state.
 #[tauri::command]
-fn tree(b: State<Backend>) -> Res<Value> {
-    let (mut projects, active) = b.load()?;
-    for p in &mut projects {
-        for f in &mut p.folders {
-            if let Ok(list) = git::worktrees(&f.repo_path) {
-                state::sync_folder(f, &list);
-            }
-        }
-    }
+async fn tree(b: State<'_, Backend>) -> Res<Value> {
+    let (projects, active) = b.load()?;
+    // Out of the window's thread: git would freeze it.
+    let (projects, mut gaps) = tauri::async_runtime::spawn_blocking(move || synced(projects)).await.map_err(err)?;
     let sessions = b.sessions.lock().unwrap().clone();
     let agents = b.agents.lock().unwrap().clone();
     let typed = b.typed.lock().unwrap().clone();
@@ -272,7 +320,7 @@ fn tree(b: State<Backend>) -> Res<Value> {
                 "icon": p.icon,
                 "color": p.color,
                 "group": p.group,
-                "folders": p.folders.iter().map(|f| (f, branches::gaps(&f.repo_path, &f.workspaces))).map(|(f, gaps)| json!({
+                "folders": p.folders.iter().map(|f| (f, gaps.pop_front().unwrap_or_default())).map(|(f, gaps)| json!({
                     "name": f.name,
                     "path": f.repo_path,
                     "workspaces": f.workspaces.iter().map(|w| json!({
@@ -337,8 +385,21 @@ pub(crate) fn start_with(b: &Backend, id: String, rows: u16, cols: u16, edit: im
     b.send(&Request::Spawn { id, spec, rows, cols })
 }
 
+/// What a console says by itself to its program (where the cursor is, its
+/// colours, that it has the focus), not something typed.
+fn is_answer(data: &str) -> bool {
+    let Some(rest) = data.strip_prefix('\x1b') else { return false };
+    rest.starts_with([']', 'P'])
+        || rest.starts_with("[?")
+        || matches!(rest, "[I" | "[O")
+        || rest.strip_prefix('[').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.ends_with(['R', 'n', 'c']))
+}
+
 #[tauri::command]
 fn input(b: State<Backend>, id: String, data: String, binary: bool) -> Res<()> {
+    if !is_answer(&data) {
+        *b.typed_at.lock().unwrap() = Some(Instant::now());
+    }
     let data = if binary { data.chars().map(|c| c as u32 as u8).collect() } else { data.into_bytes() };
     b.send(&Request::Input { id, data })
 }
@@ -621,6 +682,64 @@ mod tests {
     }
 
     #[test]
+    fn answers_are_not_typing() {
+        for a in ["\x1b[20;5R", "\x1b[?1;2c", "\x1b[0n", "\x1b]11;rgb:1/1/1\x07", "\x1b[I"] {
+            assert!(is_answer(a), "{a:?}");
+        }
+        for t in ["a", "\r", "\x1b", "\x1b[A", "\x1b[200~hi\x1b[201~", "\x1b[<0;1;1M", "\x1bb"] {
+            assert!(!is_answer(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn output_is_gathered() {
+        const PACE: Duration = Duration::from_millis(400);
+        let all = |l: Vec<Waiting>| l.into_iter().map(|w| (w.id, String::from_utf8(w.data).unwrap())).collect::<Vec<_>>();
+        let is = |l: &[(&str, &str)]| l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let mut h = Held::default();
+        assert!(h.due(PACE, &None).is_none());
+        h.add("a".into(), b"1".to_vec());
+        // The first after a pause goes at once.
+        assert_eq!(h.due(PACE, &None), Some(Duration::ZERO));
+        assert_eq!(all(h.take(PACE, &None)), is(&[("a", "1")]));
+        h.add("b".into(), b"x".to_vec());
+        h.add("a".into(), b"2".to_vec());
+        h.add("a".into(), b"3".to_vec());
+        let d = h.due(PACE, &None).unwrap();
+        assert!(d > Duration::from_millis(200) && d <= PACE);
+        assert!(h.take(PACE, &None).is_empty());
+        assert_eq!(all(h.take(Duration::ZERO, &None)), is(&[("b", "x"), ("a", "23")]));
+
+        // Only "a" is looked at: "b" waits, until it is or it asks.
+        let seen: Seen = Some(["a".to_string()].into());
+        h.add("b".into(), b"y".to_vec());
+        h.add("a".into(), b"4".to_vec());
+        assert_eq!(all(h.take(Duration::ZERO, &seen)), is(&[("a", "4")]));
+        assert!(h.due(Duration::ZERO, &seen).unwrap() > Duration::from_secs(4));
+        h.add("b".into(), b"z\x1b[".to_vec());
+        assert!(h.take(Duration::ZERO, &seen).is_empty());
+        h.add("b".into(), b"6n".to_vec());
+        assert_eq!(all(h.take(Duration::ZERO, &seen)), is(&[("b", "yz\x1b[6n")]));
+        h.add("b".into(), b"w".to_vec());
+        assert_eq!(all(h.take(Duration::ZERO, &Some(["b".to_string()].into()))), is(&[("b", "w")]));
+        h.add("b".into(), vec![b'.'; Held::MOST + 1]);
+        assert_eq!(h.take(Duration::ZERO, &seen).len(), 1);
+        h.add("b".into(), b"q".to_vec());
+        assert_eq!(all(h.take_of("b")), is(&[("b", "q")]));
+        assert!(h.due(PACE, &seen).is_none());
+    }
+
+    #[test]
+    fn programs_that_ask() {
+        for q in ["\x1b[6n", "\x1b[c", "\x1b[>0c", "\x1b[?2026$p", "\x1b[>q", "\x1b[?u", "\x1b]11;?\x07", "\x1b]4;1;?\x1b\\", "\x1bP$qm\x1b\\", "a\x1b[31mb\x1b[6n"] {
+            assert!(asks(q.as_bytes()), "{q:?}");
+        }
+        for n in ["hi?", "\x1b[31m", "\x1b[2;3H", "\x1b[2 q", "\x1b[!p", "\x1b]0;what?\x07", "\x1b]8;;http://a/?b\x07", "\x1b[>1u", "\x1b["] {
+            assert!(!asks(n.as_bytes()), "{n:?}");
+        }
+    }
+
+    #[test]
     fn deck_lookup_order() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("deck-lookup-{}-{stamp}", std::process::id()));
@@ -692,13 +811,11 @@ async fn commit(path: PathBuf, message: String, all: bool) -> Res<String> {
     tauri::async_runtime::spawn_blocking(move || git::commit(&path, &message, all).map_err(err)).await.map_err(err)?
 }
 
+/// Whether the window can be seen: hidden, consoles are told of their
+/// output less often.
 #[tauri::command]
-async fn list_files(path: PathBuf) -> Res<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        git::list_files(&path).into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
-    })
-    .await
-    .map_err(err)
+fn awake(b: State<Backend>, on: bool) {
+    b.asleep.store(!on, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -734,40 +851,181 @@ async fn plan_usage(b: State<'_, Backend>) -> Res<Value> {
 fn connect(app: &AppHandle) -> Res<()> {
     let b = app.state::<Backend>();
     let (tx, rx) = mpsc::channel();
+    let nudge = tx.clone();
     let mut client = Client::connect_or_start_with(&b.socket, &b.deck, tx, Msg::Daemon, Msg::Gone).map_err(err)?;
     client.send(&Request::List).map_err(err)?;
     if client.has_agents() {
         client.send(&Request::Agents).map_err(err)?;
     }
     *b.client.lock().unwrap() = Some(client);
+    *b.nudge.lock().unwrap() = Some(nudge);
     let app = app.clone();
     thread::spawn(move || {
-        for msg in rx {
-            let b = app.state::<Backend>();
+        let b = app.state::<Backend>();
+        let mut held = Held::default();
+        loop {
+            let (pace, seen) = (b.pace(), b.seen.lock().unwrap().clone());
+            let msg = match held.due(pace, &seen) {
+                None => rx.recv().ok(),
+                Some(Duration::ZERO) => {
+                    tell(&app, held.take(pace, &seen));
+                    continue;
+                }
+                Some(wait) => match rx.recv_timeout(wait) {
+                    Ok(m) => Some(m),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => None,
+                },
+            };
             match msg {
-                Msg::Gone => {
+                None => return,
+                Some(Msg::Looked) => {}
+                Some(Msg::Daemon(Event::Output { id, data })) => held.add(id, data),
+                Some(Msg::Daemon(ev)) => {
+                    if let Event::Snapshot { id, .. } | Event::Exited { id, .. } = &ev {
+                        tell(&app, held.take_of(id));
+                    }
+                    forward(&app, &b, ev);
+                }
+                Some(Msg::Gone) => {
+                    tell(&app, std::mem::take(&mut held.list));
                     *b.client.lock().unwrap() = None;
                     let _ = app.emit("gone", ());
                     return;
                 }
-                Msg::Daemon(ev) => forward(&app, &b, ev),
             }
         }
     });
     Ok(())
 }
 
+/// Output not given to the page yet. An agent at work redraws its console
+/// many times a second, each one waking up the page: what comes right after
+/// something else is given together. The first after a pause is not held,
+/// so typing feels the same. What no one is looking at waits longer, whole,
+/// until its console is shown.
+#[derive(Default)]
+struct Held {
+    list: Vec<Waiting>,
+    last: Option<Instant>,
+}
+
+struct Waiting {
+    id: String,
+    data: Vec<u8>,
+    since: Instant,
+    /// Its program asked the console something and may be waiting for it.
+    asks: bool,
+}
+
+impl Held {
+    const MOST: usize = 256 * 1024;
+    const UNSEEN: Duration = Duration::from_secs(5);
+
+    fn add(&mut self, id: String, data: Vec<u8>) {
+        let w = match self.list.iter_mut().position(|w| w.id == id) {
+            Some(i) => &mut self.list[i],
+            None => {
+                self.list.push(Waiting { id, data: vec![], since: Instant::now(), asks: false });
+                self.list.last_mut().unwrap()
+            }
+        };
+        // A question may come in two pieces.
+        let from = w.data.len().saturating_sub(16);
+        w.data.extend(data);
+        w.asks |= asks(&w.data[from..]);
+    }
+
+    fn wait(&self, w: &Waiting, pace: Duration, seen: &Seen) -> Duration {
+        if w.data.len() > Self::MOST {
+            return Duration::ZERO;
+        }
+        if w.asks || seen.as_ref().is_none_or(|s| s.contains(&w.id)) {
+            return self.last.map_or(Duration::ZERO, |l| pace.saturating_sub(l.elapsed()));
+        }
+        Self::UNSEEN.saturating_sub(w.since.elapsed())
+    }
+
+    /// How long until some has to be given; None: there is nothing.
+    fn due(&self, pace: Duration, seen: &Seen) -> Option<Duration> {
+        self.list.iter().map(|w| self.wait(w, pace, seen)).min()
+    }
+
+    /// What has to be given by now.
+    fn take(&mut self, pace: Duration, seen: &Seen) -> Vec<Waiting> {
+        let now: Vec<bool> = self.list.iter().map(|w| self.wait(w, pace, seen).is_zero()).collect();
+        let mut now = now.into_iter();
+        let out: Vec<Waiting> = self.list.extract_if(.., |_| now.next().unwrap()).collect();
+        if out.iter().any(|w| w.asks || seen.as_ref().is_none_or(|s| s.contains(&w.id))) {
+            self.last = Some(Instant::now());
+        }
+        out
+    }
+
+    /// What there is of console `id`, before something else about it.
+    fn take_of(&mut self, id: &str) -> Vec<Waiting> {
+        self.list.extract_if(.., |w| w.id == id).collect()
+    }
+}
+
+/// Whether some program asks the console something in `data`: where the
+/// cursor is, its colours, what it can do.
+fn asks(data: &[u8]) -> bool {
+    data.iter().enumerate().filter(|(_, b)| **b == 0x1b).any(|(i, _)| {
+        let rest = &data[i + 1..];
+        match rest.first() {
+            Some(b'[') => {
+                let args = &rest[1..];
+                let n = args.iter().take_while(|b| (0x20..0x40).contains(*b)).count();
+                let has = |c: u8| args[..n].contains(&c);
+                match args.get(n) {
+                    Some(b'n' | b'c' | b't') => true,
+                    Some(b'p') => has(b'$'),
+                    Some(b'q') => has(b'>'),
+                    Some(b'u') => has(b'?'),
+                    _ => false,
+                }
+            }
+            Some(b']') => {
+                let n = rest.iter().take(64).take_while(|b| !matches!(b, 0x07 | 0x1b)).count();
+                rest[..n].ends_with(b";?")
+            }
+            Some(b'P') => rest[1..].starts_with(b"$q") || rest[1..].starts_with(b"+q"),
+            _ => false,
+        }
+    })
+}
+
+fn tell(app: &AppHandle, list: Vec<Waiting>) {
+    for w in list {
+        let _ = app.emit("output", json!({ "id": w.id, "data": base64(&w.data) }));
+    }
+}
+
+/// The consoles the page shows or reads, told by it.
+#[tauri::command]
+fn looking_at(b: State<Backend>, ids: Vec<String>) {
+    *b.seen.lock().unwrap() = Some(ids.into_iter().collect());
+    // What they have waiting is given now.
+    if let Some(tx) = &*b.nudge.lock().unwrap() {
+        let _ = tx.send(Msg::Looked);
+    }
+}
+
 fn forward(app: &AppHandle, b: &Backend, ev: Event) {
     let _ = match ev {
         Event::Hello { .. } => Ok(()),
         Event::Sessions(list) => {
-            *b.sessions.lock().unwrap() = list.into_iter().map(|s| (s.id, s.exited)).collect();
-            app.emit("sessions", ())
+            let list = list.into_iter().map(|s| (s.id, s.exited)).collect();
+            let before = std::mem::replace(&mut *b.sessions.lock().unwrap(), list);
+            // Asked every few seconds: only told if it changed.
+            if before == *b.sessions.lock().unwrap() { Ok(()) } else { app.emit("sessions", ()) }
         }
         Event::Snapshot { id, rows, cols, data } => {
             app.emit("snapshot", json!({ "id": id, "rows": rows, "cols": cols, "data": base64(&data) }))
         }
-        Event::Output { id, data } => app.emit("output", json!({ "id": id, "data": base64(&data) })),
+        // `Held` gives it.
+        Event::Output { .. } => Ok(()),
         Event::Exited { id, code } => {
             b.sessions.lock().unwrap().insert(id.clone(), Some(code));
             automation::exited(app, &id, code);
@@ -842,10 +1100,15 @@ fn main() {
         agents: Mutex::new(HashMap::new()),
         talks: Mutex::new(HashMap::new()),
         typed: Default::default(),
+        asleep: AtomicBool::new(false),
+        typed_at: Mutex::new(None),
+        seen: Mutex::new(None),
+        nudge: Mutex::new(None),
     };
     tauri::Builder::default()
         .manage(backend)
         .manage(automation::Automation::default())
+        .manage(watch::Watcher::default())
         .setup(|app| {
             app.set_menu(menu(app.handle())?)?;
             if let Err(e) = connect(app.handle()) {
@@ -858,14 +1121,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
-            list_files, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            watch::watch, awake, looking_at, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::project_add, projects::folder_add, branches::workspace_create, branches::prepare_tab, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,
             commands::commands_list, commands::command_add, commands::command_change, commands::command_tab,
             settings::get_settings, settings::language_get, settings::language_set, settings::set_settings,
-            fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_empty_dirs, fileops::fs_left_out,
+            fileops::fs_create, fileops::fs_rename, fileops::fs_delete, fileops::fs_transfer, fileops::fs_look,
             editor::editor_unsaved, editor::editor_save, editor::editor_discard, editor::editor_left, editor::editor_recover, chat::chat_read, chat::chat_default_model, chat::chat_titles, ports::ports_list,
             images::image_save, syntax::syntax_list, syntax::syntax_add, syntax::themes,
             notify::notify_show, notify::notify_status, notify::notify_settings,

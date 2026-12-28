@@ -181,14 +181,25 @@ function setViewMode(v: "list" | "tree") {
 
 // ── data ──
 
-/// Read git's status again (and the open diff page's files).
-export async function refreshScm() {
+/// What `st` was read from, to draw only what changed.
+let stText = "";
+
+/// Read git's status again (and the open diff page's files). `quiet`: only
+/// looking for changes; `commits`: there may be new ones.
+export async function refreshScm(quiet = false, commits = true) {
   const ws = host.ws();
   if (!ws || refreshing) return;
   refreshing = true;
   try {
     const s = await invoke<ScmStatus>("scm_status", { path: ws });
     if (ws !== host.ws()) return;
+    const text = JSON.stringify(s);
+    if (quiet && stFor === ws && !noRepo && text === stText) {
+      refreshDiff();
+      if (commits) refreshHistory();
+      return;
+    }
+    stText = text;
     if (stFor !== ws) {
       msg.value = localStorage.getItem("scm.msg:" + ws) ?? "";
       autosize();
@@ -197,7 +208,7 @@ export async function refreshScm() {
     stFor = ws;
     noRepo = false;
   } catch {
-    if (ws !== host.ws()) return;
+    if (ws !== host.ws() || (quiet && noRepo && stFor === ws)) return;
     st = null;
     stFor = ws;
     noRepo = true;

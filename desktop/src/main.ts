@@ -10,7 +10,9 @@ import { handleKey, matches, registerAction } from "./keymap";
 import { getSetting, loadSettings, onSettingChange, registerSettingsSection, renderSettings, setSetting } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
-import { decorate, emptyDirs, initFileOps, isEditing, loadEmptyDirs, menuItems } from "./fileops";
+import { looker, setTold } from "./looks";
+import { drawWithGpu, spaceLetters } from "./gpu";
+import { decorate, emptyDirs, initFileOps, isEditing, setEmptyDirs, menuItems } from "./fileops";
 import "./automation.css";
 import { setCtx } from "./ext";
 import { coversTemplate, iconForKind, integrations, loadIntegrations, menuEntries, openAgentsEditor } from "./integrations";
@@ -140,6 +142,8 @@ class Term {
   box = el("div", "term-box");
   opened = false;
   attached = false;
+  /// Stops drawing with the graphics card.
+  private plain: (() => void) | null = null;
 
   constructor(public id: string) {
     this.box.style.height = "100%";
@@ -158,7 +162,11 @@ class Term {
     });
     this.term.loadAddon(this.fit);
     this.term.registerLinkProvider(urlLinks(this.term, openUrl));
-    this.term.onData((data) => send(this.id, data, false));
+    this.term.onData((data) => {
+      this.wake();
+      send(this.id, data, false);
+    });
+    this.wake();
     // Before xterm, which would paste an empty text.
     this.box.addEventListener("paste", (e) => {
       const files = pastedImages(e);
@@ -179,6 +187,15 @@ class Term {
       if (e.metaKey && !["c", "v", "a"].includes(e.key.toLowerCase())) return false;
       return true;
     });
+  }
+
+  private rest = 0;
+  /// The cursor blinks while the console is used, then stays lit: each blink
+  /// wakes up the window.
+  private wake() {
+    clearTimeout(this.rest);
+    if (!this.term.options.cursorBlink) this.term.options.cursorBlink = true;
+    this.rest = window.setTimeout(() => (this.term.options.cursorBlink = false), 15_000);
   }
 
   /// Each image goes as a paste of its path, which agents turn into it.
@@ -205,8 +222,28 @@ class Term {
     if (!this.opened) {
       this.term.open(this.box);
       this.opened = true;
+      this.term.textarea?.addEventListener("focus", () => this.wake());
       this.watchScroll();
     }
+    // Only the console in view: each one takes memory of the card.
+    if (getSetting("consoleGpu") !== false) {
+      this.plain ??= drawWithGpu(this.term, () => {
+        this.plain = null;
+        fitActive();
+      });
+    } else this.unmount(false);
+  }
+
+  /// Before measuring how many letters fit.
+  space() {
+    if (this.plain) spaceLetters(this.term);
+  }
+
+  /// Out of the page.
+  unmount(remove = true) {
+    this.plain?.();
+    this.plain = null;
+    if (remove) this.box.remove();
   }
 
   /// At the last line, and stays there as more comes, until the user
@@ -1362,9 +1399,28 @@ function showTab(id: string) {
 }
 
 /// Put the active tab's terminal in the host and make sure it runs.
+/// Consoles read by the page of agents, to know what they ask.
+const read = new Set<string>();
+let looking = "";
+/// Tell which consoles are looked at: the others get their output later,
+/// all together.
+function tellLooking() {
+  if (activePage !== "agents") read.clear();
+  const ids = [...new Set([...(activeTab && !activePage ? [activeTab] : []), ...read])];
+  const text = JSON.stringify(ids);
+  if (text === looking) return;
+  looking = text;
+  invoke("looking_at", { ids }).catch(() => {});
+}
+
 function showTerm() {
   const host = $("term-host");
-  for (const c of [...host.children]) if (!activeTab || (c as HTMLElement).dataset.id !== activeTab) c.remove();
+  for (const c of [...host.children] as HTMLElement[]) {
+    if (activeTab && c.dataset.id === activeTab) continue;
+    const old = terms.get(c.dataset.id ?? "");
+    old ? old.unmount() : c.remove();
+  }
+  tellLooking();
   const bar = $("term-exited");
   bar.classList.remove("show");
   const wasHidden = host.hidden;
@@ -1378,7 +1434,7 @@ function showTerm() {
     if (ph.dataset.page !== activePage) {
       ph.dataset.page = activePage;
       PAGES[activePage].render(ph);
-    }
+    } else if (activePage === "agents") drawInbox(); // not kept up to date while hidden
     return showChat(null);
   }
   const info = activeTab ? findTab(activeTab) : undefined;
@@ -1445,6 +1501,7 @@ function fitActive() {
   const t = terms.get(activeTab);
   if (!t || !t.opened) return;
   try {
+    t.space();
     t.fit.fit();
   } catch {
     return;
@@ -1457,6 +1514,12 @@ function fitActive() {
   }
 }
 new ResizeObserver(() => fitActive()).observe($("term-host"));
+// On a screen with other pixels, letters take another width.
+const newScreen = () => {
+  fitActive();
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", newScreen, { once: true });
+};
+matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", newScreen, { once: true });
 
 // Sideways over a file in vim: xterm only passes up and down on, so this
 // sends vim its "wheel left" and "wheel right" (six columns each).
@@ -1911,6 +1974,31 @@ async function refreshGit() {
   await refreshScm();
 }
 
+/// Commits or branches moved since the last look.
+let commitsMoved = true;
+let commitsAt = 0;
+const gitSoon = looker(async () => {
+  if (!activeWs) return;
+  const commits = commitsMoved || Date.now() - commitsAt > 25_000;
+  commitsMoved = false;
+  if (commits) commitsAt = Date.now();
+  await refreshScm(true, commits);
+}, 3000, 30_000);
+/// Also without the focus: Deck may be beside the editor being used.
+const filesSoon = looker(async () => {
+  await watchFiles();
+  if (activePage?.startsWith("pv:")) await refreshPreview(activePage.slice(3));
+}, 1500, 30_000);
+const treeSoon = looker(() => reload(true), 4000, 60_000);
+listen<{ files: boolean; git: boolean; tree: boolean }>("disk", ({ payload: d }) => {
+  if (d.git) commitsMoved = true;
+  if (d.files || d.git) {
+    filesSoon();
+    gitSoon();
+  }
+  if (d.tree) treeSoon();
+});
+
 // ── files: explorer, search, quick open (like VS Code) ──────────────────
 
 let fileList: string[] = [];
@@ -1995,20 +2083,29 @@ function saveExpanded() {
   if (activeWs) localStorage.setItem("open:" + activeWs, JSON.stringify([...expanded]));
 }
 
-/// Without the repositories inside this one (they end in "/": `closed`).
-const readFiles = async (ws: string) => (await invoke<string[]>("list_files", { path: ws })).filter((f) => !f.endsWith("/"));
-const readLeftOut = (ws: string, open: string[]) =>
-  invoke<LeftOut>("fs_left_out", { ws, open }).catch((): LeftOut => ({ ignored: [], closed: [], kids: {} }));
+/// The mark of what the tree shows, to be given only something new.
+let filesMark: string | null = null;
+interface Look { files: string[]; left: LeftOut; empty: string[] }
+const lookFiles = (ws: string, open: string[], known: string | null) => invoke<[string, Look] | null>("fs_look", { ws, open, known });
+function takeFiles([mark, look]: [string, Look]) {
+  filesMark = mark;
+  fileList = look.files;
+  leftOut = look.left;
+  setEmptyDirs(look.empty);
+}
 
 async function loadFiles(force = false) {
   const ws = activeWs;
   if (!ws) return;
-  if (!force && filesFor === ws && fileList.length) return renderExplorer();
+  if (!force && filesFor === ws && fileList.length) {
+    // It was not kept up to date while hidden.
+    filesSoon();
+    return renderExplorer();
+  }
   const open = JSON.parse(localStorage.getItem("open:" + ws) || "[]") as string[];
-  const [list, left] = await Promise.all([readFiles(ws).catch(() => []), readLeftOut(ws, open), loadEmptyDirs(ws)]);
+  const got = await lookFiles(ws, open, null).catch(() => null);
   if (ws !== activeWs) return;
-  fileList = list;
-  leftOut = left;
+  takeFiles(got ?? ["", { files: [], left: { ignored: [], closed: [], kids: {} }, empty: [] }]);
   filesFor = ws;
   expanded = new Set(open);
   buildTree();
@@ -2022,14 +2119,13 @@ async function watchFiles() {
   const ws = activeWs;
   const shown = !sideHidden() && !$("explorer-pane").hidden;
   const busy = isEditing() || document.body.classList.contains("fo-dragging");
+  if (shown && busy) setTimeout(filesSoon, 1500);
   if (!ws || !shown || busy || watching || filesFor !== ws) return;
   watching = true;
   try {
-    const before = JSON.stringify([fileList, leftOut, emptyDirs()]);
-    const [list, left] = await Promise.all([readFiles(ws), readLeftOut(ws, [...expanded]), loadEmptyDirs(ws)]);
-    if (ws !== activeWs || filesFor !== ws || JSON.stringify([list, left, emptyDirs()]) === before) return;
-    fileList = list;
-    leftOut = left;
+    const got = await lookFiles(ws, [...expanded], filesMark);
+    if (!got || ws !== activeWs || filesFor !== ws) return;
+    takeFiles(got);
     buildTree();
     renderExplorer();
   } catch {
@@ -2570,6 +2666,10 @@ initInbox({
   icon,
   open: goToTab,
   attach: (id) => {
+    if (!read.has(id)) {
+      read.add(id);
+      tellLooking();
+    }
     const tm = termFor(id);
     if (tm.attached) return;
     tm.attached = true;
@@ -2955,7 +3055,25 @@ window.addEventListener("keydown", (e) => handleKey(e));
 
 // ── data ────────────────────────────────────────────────────────────────
 
+/// Have the system tell what changes in what is shown.
+let watched = "";
+function watchDisk() {
+  const what = JSON.stringify([activeWs, tree.projects.map((p) => p.folders.map((f) => f.path))]);
+  if (what === watched) return;
+  watched = what;
+  invoke<boolean>("watch", { ws: activeWs })
+    .then((on) => {
+      if (what !== watched) return;
+      setTold(!!on);
+      // What changed between the last look and now was not told.
+      gitSoon();
+      filesSoon();
+    })
+    .catch(() => setTold(false));
+}
+
 function renderAll() {
+  watchDisk();
   renderTree();
   renderTabs();
   updateStatus();
@@ -2981,9 +3099,13 @@ function updateStatus() {
 
 let reloading: Promise<void> | null = null;
 let reloadAgain = false;
+let mustDraw = false;
+let treeText = "";
 /// Read everything again. Asked while already reading: once more after it,
 /// as that one may have read before the change.
-function reload(): Promise<void> {
+/// `quiet`: only looking for changes, nothing is drawn without them.
+function reload(quiet = false): Promise<void> {
+  if (!quiet) mustDraw = true;
   if (reloading) {
     reloadAgain = true;
     return reloading;
@@ -2999,7 +3121,12 @@ function reload(): Promise<void> {
 
 async function readTree() {
   try {
-    tree = await invoke<Tree>("tree");
+    const got = await invoke<Tree>("tree");
+    const text = JSON.stringify(got);
+    if (text === treeText && !mustDraw) return;
+    treeText = text;
+    mustDraw = false;
+    tree = got;
     const ws = allWs();
     if (!ws.some((x) => x.w.path === activeWs)) {
       const p = tree.projects[tree.active] ?? tree.projects[0];
@@ -3028,8 +3155,8 @@ listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e)
     t.toEnd();
   });
 });
-listen<{ id: string; code: number }>("exited", () => reload());
-listen("sessions", () => reload());
+listen<{ id: string; code: number }>("exited", () => reload(true));
+listen("sessions", () => reload(true));
 listen<string>("notification-open", (e) => {
   goToTab(e.payload);
 });
@@ -3038,6 +3165,8 @@ onSettingChange((key) => {
     renderExplorer();
     renderTabs();
     refreshScm();
+  } else if (key === "consoleGpu") {
+    showTerm();
   } else if (key === "vimTheme") {
     for (const [id, x] of terms) if (findTab(id)?.t.kind === "editor") x.paint(vimBackground());
   }
@@ -3053,10 +3182,12 @@ $("tree-head").oncontextmenu = (e) => {
   e.preventDefault();
   listMenu(e.clientX, e.clientY);
 };
+looker(loadPorts, 5000, 20_000);
+// A conversation gets its name while its agent works.
+let quietTitles = 0;
 setInterval(() => {
   if (document.hidden) return;
-  loadPorts();
-  loadTitles();
+  if ([...agents.values()].includes("working") || ++quietTitles % 6 === 0) loadTitles();
 }, 5000);
 setTimeout(() => {
   loadPorts();
@@ -3098,22 +3229,17 @@ listen("gone", () => {
 // Sessions can change from the TUI too: look again every few seconds.
 setInterval(() => {
   if (document.hasFocus()) invoke("refresh").catch(() => {});
-}, 4000);
-setInterval(() => {
-  if (!document.hidden) refreshGit();
-}, 3000);
-// Also without the focus: Deck may be beside the editor being used.
-setInterval(() => {
-  if (document.hidden) return;
-  watchFiles();
-  if (activePage?.startsWith("pv:")) refreshPreview(activePage.slice(3));
-}, 1500);
+}, 8000);
 window.addEventListener("focus", () => {
-  watchFiles();
-  reload();
-  refreshGit();
+  filesSoon();
+  gitSoon();
+  treeSoon();
 });
-setInterval(loadUsage, 5 * 60 * 1000);
+const tellAwake = () => invoke("awake", { on: !document.hidden }).catch(() => {});
+document.addEventListener("visibilitychange", tellAwake);
+// Reloading the page (another language) says it is hidden on its way out.
+tellAwake();
+looker(loadUsage, 5 * 60 * 1000, 5 * 60 * 1000);
 
 loadSettings().then(() => {
   drawSide();
