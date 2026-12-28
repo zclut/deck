@@ -19,6 +19,8 @@ const KINDS: Record<string, PreviewKind> = {
   md: "markdown", markdown: "markdown", mdx: "markdown",
 };
 
+export const PREVIEW_EXTS = Object.keys(KINDS);
+
 export function previewKind(path: string): PreviewKind | null {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return path.includes(".") ? KINDS[ext] ?? null : null;

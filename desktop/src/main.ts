@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { handleKey, matches, registerAction } from "./keymap";
+import { formatCombo, handleKey, keysFor, matches, registerAction } from "./keymap";
 import { getSetting, loadSettings, onSettingChange, registerSettingsSection, renderSettings, setSetting } from "./settings";
 import { ICON, registerSideView, renderActivityBar, sideViews } from "./activity";
 import { loadUsage, renderStatus } from "./statusbar";
@@ -23,7 +23,7 @@ import { urlLinks } from "./links";
 import { ICON_NAMES, PROJECT_COLORS, projectIcon } from "./projecticon";
 import { installDropdowns } from "./dropdown";
 import { syncLang, t, translateStatic } from "./i18n";
-import { forgetPreview, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
+import { forgetPreview, PREVIEW_EXTS, previewDirty, previewKind, refreshPreview, renderPreview } from "./preview";
 import { keepImage, pastedImages } from "./images";
 import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
 import "./chat.css";
@@ -1900,6 +1900,15 @@ function templateMenu(anchor: Pick<HTMLElement, "getBoundingClientRect">) {
     m.append(it);
   });
   m.append(el("div", "sep"));
+  const file = el("div", "item");
+  const fileIco = el("span", "ico muted");
+  fileIco.innerHTML = ICON.files;
+  file.append(fileIco, el("span", "", t("Open file…", "Abrir fichero…")), el("span", "k", keysFor("file.open").map(formatCombo)[0] ?? ""));
+  file.onclick = () => {
+    m.hidden = true;
+    openFileDialog();
+  };
+  m.append(file);
   const cfg = el("div", "item");
   cfg.append(el("span", "ico muted", "⚙"), el("span", "", t("Set up agents…", "Configurar agentes…")));
   cfg.onclick = () => {
@@ -2319,6 +2328,42 @@ function openPreview(ws: string, rel: string) {
   }
   openPage(id);
 }
+
+let projectsKnown = () => {};
+/// Files from anywhere, not only of a project: each in its preview tab.
+function openOutside(paths: string[]) {
+  for (const p of paths) {
+    if (previewKind(p)) openPreview(activeWs ?? "", p);
+    else toast(t(`Deck can't show ${p.slice(p.lastIndexOf("/") + 1)}`, `Deck no puede mostrar ${p.slice(p.lastIndexOf("/") + 1)}`));
+  }
+}
+async function openFileDialog() {
+  try {
+    openOutside(await invoke<string[]>("pick_files", { prompt: t("File to open in Deck", "Fichero para abrir en Deck"), exts: PREVIEW_EXTS }));
+  } catch (e) {
+    toast(e);
+  }
+}
+/// What was opened with Deck from Finder or dropped on its icon: files in
+/// a tab, folders as projects. One at a time, once the projects are known.
+let opening = new Promise<void>((r) => (projectsKnown = r));
+function takeOpened() {
+  opening = opening.then(async () => {
+    const list = await invoke<{ path: string; dir: boolean }[]>("opened_files");
+    openOutside(list.filter((x) => !x.dir).map((x) => x.path));
+    for (const x of list) if (x.dir) await openFolder(x.path);
+  }).catch(toast);
+}
+listen("opened", takeOpened);
+
+/// Goes to the folder at `path`, added as a project if it isn't in one.
+async function openFolder(path: string) {
+  const has = allWs().find((x) => x.w.path === path) ?? allWs().find((x) => x.f.path === path);
+  if (!has) return addProjectAt(path);
+  selectWs(has.w.path);
+  revealHere();
+}
+
 const relTo = (ws: string, abs: string) => (abs.startsWith(ws + "/") ? abs.slice(ws.length + 1) : abs);
 
 // ── search in files ──
@@ -2785,7 +2830,9 @@ $("nav-agents").onclick = () => openPage("agents");
 
 async function addProject(group = "") {
   const path = await invoke<string | null>("pick_folder", { prompt: t("Folder of the new project", "Carpeta del nuevo proyecto") }).catch((e) => (toast(e), null));
-  if (!path) return;
+  if (path) await addProjectAt(path, group);
+}
+async function addProjectAt(path: string, group = "") {
   try {
     const ws = await invoke<string>("project_add", { path, name: null });
     // Seen where it lands.
@@ -3022,6 +3069,7 @@ const PANELS = t("Panels", "Paneles");
 registerAction({ id: "app.settings", label: t("Open settings", "Abrir ajustes"), group: "General", keys: ["cmd+,"], run: () => openPage("settings") });
 registerAction({ id: "app.quickOpen", label: t("Open file by name", "Abrir fichero por nombre"), group: "General", keys: ["cmd+p"], run: () => openQuick() });
 registerAction({ id: "app.palette", label: t("Go to workspace or tab", "Ir a workspace o tab"), group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
+registerAction({ id: "file.open", label: t("Open file (Markdown, images, PDF…)", "Abrir fichero (Markdown, imágenes, PDF…)"), group: "General", keys: ["cmd+o"], run: () => openFileDialog() });
 registerAction({ id: "app.agents", label: t("Agents that need you", "Agentes que te necesitan"), group: "General", keys: ["cmd+shift+a"], run: () => openPage("agents") });
 registerAction({ id: "ws.new", label: t("New workspace (branch)", "Nuevo workspace (rama)"), group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
 registerAction({ id: "tab.new", label: t("New tab", "Nueva tab"), group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
@@ -3278,4 +3326,6 @@ reload().then(() => {
   if (!sideHidden() && curSide === "explorer") loadFiles();
   refreshGit();
   loadUsage();
+  takeOpened();
+  projectsKnown();
 });

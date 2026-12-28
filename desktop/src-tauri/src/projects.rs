@@ -30,6 +30,26 @@ pub async fn pick_folder(prompt: String) -> Res<Option<String>> {
     Ok((!p.is_empty()).then_some(p))
 }
 
+/// Ask for files that end in one of `exts`, with macOS's own picker. None
+/// when cancelled.
+#[tauri::command]
+pub async fn pick_files(prompt: String, exts: Vec<String>) -> Res<Vec<String>> {
+    // The question goes as arguments, never inside the script.
+    const ASK: &str = r#"on run a
+set out to ""
+repeat with f in (choose file with prompt (item 1 of a) of type (rest of a) with multiple selections allowed)
+set out to out & POSIX path of f & linefeed
+end repeat
+return out
+end run"#;
+    let out = Command::new("/usr/bin/osascript").args(["-e", ASK, "--", &prompt]).args(&exts).output().map_err(err)?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && !said.contains("-128") {
+        return Err(said.trim().into()); // -128: the user cancelled
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(Into::into).collect())
+}
+
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }

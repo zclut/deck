@@ -66,7 +66,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🪟 **A real window.** Projects on the left, tabs you can drag on top, real terminals in the middle.
 - 🔀 **Source Control like VS Code's**: stage, commit, sync, branch picker, a diff editor and the commit history below.
 - 🔎 **Explorer and search.** File tree that follows the disk, with git colors, hidden and ignored files, drag and drop, quick open (`⌘P`) and search inside files (`⌘⇧F`).
-- 🖼️ **Previews in a tab**: images, GIFs, video, audio, PDF, and Markdown with a Preview / Code switch (`⌘S` saves).
+- 🖼️ **Previews in a tab**: images, GIFs, video, audio, PDF, and Markdown with a Preview / Code switch (`⌘S` saves). From your projects, or from anywhere with `⌘O`, Finder's "Open With" or `open -a Deck notes.md`.
 - 💬 **Claude and Codex as a chat**, if you prefer it to their terminal: the same session, switched from the tab (⌘⇧J) or in Settings, with a menu for the model and effort, how full the context window is, and buttons to answer what it asks.
 - 📥 **Agents page** (`⌘⇧A`): every open agent by group of projects, the ones that need you first. Answer what they ask or send the next message from there. `claude` or `codex` typed in a console counts too.
 - 🔔 **macOS notifications** when an agent finishes or needs you, with their own settings.
@@ -189,6 +189,7 @@ These are the defaults; change them in Settings (`⌘,`).
 | Shortcut | Action |
 | --- | --- |
 | `⌘P` | Open a file by name (`name:42` goes to a line) |
+| `⌘O` | Open any Markdown, image, video, audio or PDF, also outside your projects |
 | `⌘K` | Go to a workspace or tab |
 | `⌘N` | New workspace (branch) |
 | `⌘T` · `⌘W` | New tab · close tab |
@@ -196,6 +197,8 @@ These are the defaults; change them in Settings (`⌘,`).
 | `⌘⇧E` · `⌘⇧F` · `⌘⇧G` | Explorer · search in files · Source Control |
 | `⌘+` · `⌘-` · `⌘0` · `⌘` + scroll | Bigger, smaller or normal text in the consoles |
 | `⌘B` · `⌘L` | Show or hide the right panel · the projects |
+
+Drop a folder on Deck's icon in the Dock to add it as a project.
 
 Right-click a project, folder, workspace or file (or use its `⋯`) for the rest: rename, delete, reveal in Finder…
 

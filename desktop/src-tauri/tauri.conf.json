@@ -51,6 +51,22 @@
       "icons/icon.icns",
       "icons/icon.png"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown", "mdx"],
+        "contentTypes": ["net.daringfireball.markdown"],
+        "name": "Markdown",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [],
+        "contentTypes": ["public.folder"],
+        "name": "Folder",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ],
     "externalBin": [
       "binaries/deck-cli"
     ],

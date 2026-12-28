@@ -479,8 +479,23 @@ fn close_tab(b: State<Backend>, id: String) -> Res<()> {
     b.save(&projects, active)
 }
 
-/// A text file's contents, for the Markdown preview (up to 5 MB).
-#[tauri::command]
+/// Files and folders opened with Deck from Finder, dropped on its icon in
+/// the Dock or with `open -a Deck file`, until the
+/// page takes them: at start it isn't there yet.
+#[derive(Default)]
+struct Opened(Mutex<Vec<PathBuf>>);
+
+#[tauri::command(async)]
+fn opened_files(o: State<Opened>) -> Vec<Value> {
+    let list = std::mem::take(&mut *o.0.lock().unwrap());
+    // As projects keep them: without links in between.
+    let real = list.into_iter().map(|p| p.canonicalize().unwrap_or(p));
+    real.map(|p| json!({ "path": p.to_string_lossy(), "dir": p.is_dir() })).collect()
+}
+
+/// A text file's contents, for the Markdown preview (up to 5 MB). Not on the
+/// main thread: macOS may ask the user first (Downloads, Documents…).
+#[tauri::command(async)]
 fn read_text(path: PathBuf) -> Res<String> {
     let meta = std::fs::metadata(&path).map_err(err)?;
     if meta.len() > 5 * 1024 * 1024 {
@@ -1109,6 +1124,7 @@ fn main() {
         .manage(backend)
         .manage(automation::Automation::default())
         .manage(watch::Watcher::default())
+        .manage(Opened::default())
         .setup(|app| {
             app.set_menu(menu(app.handle())?)?;
             if let Err(e) = connect(app.handle()) {
@@ -1122,7 +1138,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
             watch::watch, awake, looking_at, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
-            projects::pick_folder, projects::project_add, projects::folder_add, branches::workspace_create, branches::prepare_tab, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
+            projects::pick_folder, projects::pick_files, opened_files, projects::project_add, projects::folder_add, branches::workspace_create, branches::prepare_tab, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,
             models::agent_models,
@@ -1142,7 +1158,21 @@ fn main() {
             scm_cmds::scm_generate, scm_cmds::scm_pull, scm_cmds::scm_push, scm_cmds::scm_sync, scm_cmds::scm_fetch,
             scm_cmds::scm_diff, scm_cmds::scm_branches, scm_cmds::scm_checkout, scm_cmds::scm_log, scm_cmds::scm_commit_files,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Deck");
+        .build(tauri::generate_context!())
+        .expect("error while running Deck")
+        .run(|app, ev| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = ev {
+                let files = urls.iter().filter_map(|u| u.to_file_path().ok());
+                app.state::<Opened>().0.lock().unwrap().extend(files);
+                let _ = app.emit("opened", ());
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, ev);
+        });
 }
 
