@@ -16,6 +16,7 @@ mod images;
 mod ports;
 mod syntax;
 mod typed;
+mod used;
 mod watch;
 mod scm_cmds;
 
@@ -1137,7 +1138,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree, open_tab, restart_tab, input, resize, new_tab, close_tab, move_tab, dev_log, read_text, write_text, select_tab, git_status, stage, commit,
-            watch::watch, awake, looking_at, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
+            watch::watch, used::consoles_used, awake, looking_at, reveal, open_file, open_path, search, plan_usage, refresh, reconnect,
             projects::pick_folder, projects::pick_files, opened_files, projects::project_add, projects::folder_add, branches::workspace_create, branches::prepare_tab, projects::project_rename, projects::project_style, projects::project_remove, projects::projects_arrange,
             projects::folder_rename, projects::folder_remove,
             projects::workspace_check, projects::workspace_delete,

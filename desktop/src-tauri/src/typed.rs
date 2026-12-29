@@ -36,7 +36,9 @@ pub struct Typed {
 
 // ── processes ───────────────────────────────────────────────────────────
 
-fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
+pub type Info = libc::proc_bsdinfo;
+
+pub fn info(pid: i32) -> Option<Info> {
     let size = size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: a plain C struct, filled by the system up to its size.
     let mut i: libc::proc_bsdinfo = unsafe { zeroed() };
@@ -49,7 +51,7 @@ fn in_front(i: &libc::proc_bsdinfo) -> bool {
     i.e_tpgid != 0 && i.e_tpgid == i.pbi_pgid
 }
 
-fn name(i: &libc::proc_bsdinfo) -> String {
+pub fn name(i: &libc::proc_bsdinfo) -> String {
     i.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect()
 }
 
@@ -71,10 +73,10 @@ fn from_deck(i: &libc::proc_bsdinfo) -> bool {
 /// started: what they were started with never changes.
 type Others = HashMap<i32, u64>;
 
-type Words = Vec<Vec<u8>>;
+pub type Words = Vec<Vec<u8>>;
 
 /// A process's program, arguments and environment.
-fn started_with(pid: i32) -> Option<(Words, Words)> {
+pub fn started_with(pid: i32) -> Option<(Words, Words)> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut buf = vec![0u8; 1 << 20];
     let mut n = buf.len();
@@ -94,7 +96,7 @@ fn started_with(pid: i32) -> Option<(Words, Words)> {
     Some((args, all.take_while(|e| !e.is_empty()).collect()))
 }
 
-fn var(env: &[Vec<u8>], key: &str) -> Option<PathBuf> {
+pub fn var(env: &[Vec<u8>], key: &str) -> Option<PathBuf> {
     let at = [key.as_bytes(), b"="].concat();
     env.iter().find_map(|e| e.strip_prefix(at.as_slice())).filter(|v| !v.is_empty()).map(|v| PathBuf::from(OsStr::from_bytes(v)))
 }
@@ -111,15 +113,20 @@ fn claude_status(root: &Path, pid: i32) -> Option<Value> {
     (v["kind"] == "interactive").then_some(v)
 }
 
-/// The agent in front of each console: tab → it.
-fn scan(before: &HashMap<String, Typed>, others: &mut Others) -> HashMap<String, Typed> {
+pub fn all_pids() -> Vec<i32> {
     let mut pids = vec![0i32; 8192];
     // SAFETY: the system writes at most that many bytes.
     let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
+    pids.truncate(n.max(0) as usize);
+    pids
+}
+
+/// The agent in front of each console: tab → it.
+fn scan(before: &HashMap<String, Typed>, others: &mut Others) -> HashMap<String, Typed> {
     let me = unsafe { libc::getuid() };
     let mut all = HashMap::new();
     let mut still = Others::new();
-    for &pid in pids.iter().take(n.max(0) as usize) {
+    for pid in all_pids() {
         let Some(i) = info(pid).filter(|i| i.pbi_uid == me && in_front(i)) else { continue };
         let born = i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec;
         if others.get(&pid) == Some(&born) {

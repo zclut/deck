@@ -55,3 +55,19 @@
 .nav-n { margin-left: auto; font-style: normal; min-width: 18px; padding: 0 5px; font-size: 11px; line-height: 17px; text-align: center; border-radius: 9px; background: var(--accent); color: #fff; }
 .nav-n.wait { background: var(--warn); color: #1b1300; }
 .nav-n[hidden] { display: none; }
+/* every console in one page (consoles.ts) */
+.cs-page h1 .ib-n { font-size: 14px; letter-spacing: 0; margin-left: 4px; }
+.cs-page .ib-sec h2 { align-items: center; min-height: 26px; }
+.cs-all { flex: none; height: 26px; font-size: 12.5px; font-weight: 500; }
+.cs-row { display: flex; align-items: center; padding-right: 10px; }
+.cs-row + .cs-row { border-top: 1px solid var(--line); }
+.cs-row:hover { background: var(--bg-2); }
+.cs-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; height: auto; min-height: 52px; padding: 7px 8px 7px 14px; text-align: left; background: none; border: 0; border-radius: 0; }
+.cs-go:hover { background: none; }
+.cs-go:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cs-run { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--text-3); }
+.cs-when { flex: none; min-width: 56px; font-size: 12px; text-align: right; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.cs-x { flex: none; width: 26px; height: 26px; padding: 0; color: var(--text-3); background: none; border: 0; }
+.cs-x:hover { color: var(--text); background: var(--bg-3); }
+.confirm-extra.cs-names { margin: 0; padding: 0; max-height: 220px; overflow: auto; list-style: none; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+.nav-n.quiet { color: var(--text-3); background: none; }

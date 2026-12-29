@@ -72,6 +72,7 @@ Deck comes as two apps. Install either one or both: they share the same daemon, 
 - 🔔 **macOS notifications** when an agent finishes or needs you, with their own settings.
 - 🗃️ **Groups of projects** (Work, Personal…) that you name, fold and drag.
 - 🔌 **Ports by branch**: which workspace has a server listening.
+- 🧹 **Every console in one page** (`⌘⇧C`), with when each was last used, and the ones not used for days together to close them.
 - 💾 **Autosave** if you want it (Settings → Editor), in vim, Neovim and Markdown, and **vim colors for more languages**: Svelte, MDX, Prisma, Elixir, WGSL, and any other you add.
 - 🖌️ **Themes for vim** (One Dark Pro Darker, Dracula, Tokyo Night, Catppuccin…) and the [Symbols](https://github.com/miguelsolorio/vscode-symbols) file icons, by Miguel Solorio (MIT). One Dark Pro's colors are from [Binaryify](https://github.com/Binaryify/OneDark-Pro) (MIT).
 - 🔗 **Clickable links** in the consoles, opened in your browser.
@@ -191,6 +192,7 @@ These are the defaults; change them in Settings (`⌘,`).
 | `⌘P` | Open a file by name (`name:42` goes to a line) |
 | `⌘O` | Open any Markdown, image, video, audio or PDF, also outside your projects |
 | `⌘K` | Go to a workspace or tab |
+| `⌘⇧A` · `⌘⇧C` | Agents · every console |
 | `⌘N` | New workspace (branch) |
 | `⌘T` · `⌘W` | New tab · close tab |
 | `⌘1…9` · `⌘⇧[` `⌘⇧]` | Go to a tab · previous / next tab |

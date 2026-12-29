@@ -27,6 +27,7 @@ import { forgetPreview, PREVIEW_EXTS, previewDirty, previewKind, refreshPreview,
 import { keepImage, pastedImages } from "./images";
 import { chatShown, chatState, forgetChat, initChat, resetViews, setView, showChat, viewOf, type AgentView } from "./chat";
 import "./chat.css";
+import { backToConsoles, drawConsoles, initConsoles, renderConsoles, saveUses, used, type ConsoleRow } from "./consoles";
 import { drawInbox, initInbox, renderInbox, type InboxAgent } from "./inbox";
 import "./inbox.css";
 import { initEditor, loadThemes, vimBackground } from "./editor";
@@ -1435,10 +1436,12 @@ function showTerm() {
       ph.dataset.page = activePage;
       PAGES[activePage].render(ph);
     } else if (activePage === "agents") drawInbox(); // not kept up to date while hidden
+    else if (activePage === "consoles") backToConsoles();
     return showChat(null);
   }
   const info = activeTab ? findTab(activeTab) : undefined;
   if (!activeTab || !info) return showChat(null);
+  if (document.hasFocus()) used(activeTab);
   const tm = termFor(activeTab);
   tm.box.dataset.id = activeTab;
   tm.paint(info.t.kind === "editor" ? vimBackground() : null);
@@ -1862,20 +1865,25 @@ $("cmd-all").onclick = (e) => {
 window.addEventListener("focus", () => activeWs && loadCommands());
 
 async function closeTab(id: string) {
-  const info = findTab(id);
-  if (!info || !(await settleEditors([info.t]))) return;
+  await closeTabs([id]);
+}
+async function closeTabs(ids: string[]) {
+  const infos = ids.map(findTab).filter((x) => !!x);
+  if (!infos.length || !(await settleEditors(infos.map((x) => x.t)))) return;
   try {
-    await invoke("close_tab", { id });
-    const t = terms.get(id);
-    t?.term.dispose();
-    t?.box.remove();
-    terms.delete(id);
-    forgetChat(id);
-    if (activeTab === id) activeTab = null;
-    await reload();
+    for (const { t: { id } } of infos) {
+      await invoke("close_tab", { id });
+      const t = terms.get(id);
+      t?.unmount();
+      t?.term.dispose();
+      terms.delete(id);
+      forgetChat(id);
+      if (activeTab === id) activeTab = null;
+    }
   } catch (e) {
     toast(e);
   }
+  await reload();
 }
 
 function templateMenu(anchor: Pick<HTMLElement, "getBoundingClientRect">) {
@@ -2702,8 +2710,41 @@ function agentsChanged() {
   n.classList.toggle("wait", wait > 0);
   n.title = wait ? t(`${wait} need you`, `${wait} te necesitan`) : t(`${done} finished`, `${done} han terminado`);
   drawInbox();
+  const c = $("consoles-n"), open = allConsoles().length;
+  c.hidden = !open;
+  c.textContent = String(open);
+  drawConsoles();
 }
 window.addEventListener("focus", () => agentsChanged());
+
+function allConsoles(): ConsoleRow[] {
+  return allWs().flatMap(({ p, w }) => w.tabs.map((x): ConsoleRow => {
+    const s = agentOf(x);
+    return { id: x.id, title: tabTitle(x), project: p.name, color: p.color, branch: w.branch || w.name, kind: x.kind, running: x.status === "running", state: s === "done" && seen.has(x.id) ? "idle" : s };
+  }));
+}
+initConsoles({
+  list: allConsoles,
+  icon,
+  open: goToTab,
+  close: async (rows, ask) => {
+    if (ask) {
+      const names = el("ul", "cs-names");
+      names.append(...rows.map((r) => el("li", "", `${r.title} — ${r.project} · ${r.branch}`)));
+      const n = rows.length;
+      const text = n === 1
+        ? t("Close this console? What it is running stops.", "¿Cerrar esta consola? Lo que esté ejecutando se detiene.")
+        : t(`Close these ${n} consoles? What they are running stops.`, `¿Cerrar estas ${n} consolas? Lo que estén ejecutando se detiene.`);
+      if (!(await confirmBox(text, t("Close", "Cerrar"), names))) return;
+    }
+    await closeTabs(rows.map((r) => r.id));
+  },
+});
+// The one in view is in use.
+setInterval(() => {
+  if (activeTab && lookingAt(activeTab)) used(activeTab);
+  saveUses();
+}, 60_000);
 
 initInbox({
   agents: inboxAgents,
@@ -2827,6 +2868,7 @@ const tasksPane = $("tasks-pane");
 $("nav-search").onclick = () => openPalette();
 $("nav-auto").onclick = () => openPage("automations");
 $("nav-agents").onclick = () => openPage("agents");
+$("nav-consoles").onclick = () => openPage("consoles");
 
 async function addProject(group = "") {
   const path = await invoke<string | null>("pick_folder", { prompt: t("Folder of the new project", "Carpeta del nuevo proyecto") }).catch((e) => (toast(e), null));
@@ -2944,9 +2986,11 @@ drawSide();
 // ── pages in the main area (Ajustes) ────────────────────────────────────
 
 const ICON_AGENTS = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7.2A1.5 1.5 0 0 1 7.6 4.7h8.8a1.5 1.5 0 0 1 1.4 1.1L20 13v4.8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.800z"/><path d="M4 13h4.500l1.300 2.400h4.400L15.500 13H20"/></svg>`;
+const ICON_CONSOLES = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 15h4"/></svg>`;
 const PAGES: Record<string, { title: string; icon: string; render: (host: HTMLElement) => void }> = {
   settings: { title: t("Settings", "Ajustes"), icon: ICON.gear, render: (host) => renderSettings(host) },
   agents: { title: t("Agents", "Agentes"), icon: ICON_AGENTS, render: (host) => renderInbox(host) },
+  consoles: { title: t("Consoles", "Consolas"), icon: ICON_CONSOLES, render: (host) => renderConsoles(host) },
   automations: {
     title: t("Automations", "Automatizaciones"),
     icon: ICON.clock,
@@ -3071,6 +3115,7 @@ registerAction({ id: "app.quickOpen", label: t("Open file by name", "Abrir fiche
 registerAction({ id: "app.palette", label: t("Go to workspace or tab", "Ir a workspace o tab"), group: "General", keys: ["cmd+k", "cmd+shift+p"], run: () => openPalette() });
 registerAction({ id: "file.open", label: t("Open file (Markdown, images, PDF…)", "Abrir fichero (Markdown, imágenes, PDF…)"), group: "General", keys: ["cmd+o"], run: () => openFileDialog() });
 registerAction({ id: "app.agents", label: t("Agents that need you", "Agentes que te necesitan"), group: "General", keys: ["cmd+shift+a"], run: () => openPage("agents") });
+registerAction({ id: "app.consoles", label: t("Every console", "Todas las consolas"), group: "General", keys: ["cmd+shift+c"], run: () => openPage("consoles") });
 registerAction({ id: "ws.new", label: t("New workspace (branch)", "Nuevo workspace (rama)"), group: "General", keys: ["cmd+n"], run: () => openNewWorkspace() });
 registerAction({ id: "tab.new", label: t("New tab", "Nueva tab"), group: "Tabs", keys: ["cmd+t"], run: () => templateMenu($("new-tab")) });
 registerAction({
@@ -3187,6 +3232,7 @@ async function readTree() {
 }
 
 listen<{ id: string; data: string }>("output", (e) => {
+  used(e.payload.id);
   terms.get(e.payload.id)?.term.write(b64(e.payload.data));
 });
 listen<{ id: string; rows: number; cols: number; data: string }>("snapshot", (e) => {
