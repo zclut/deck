@@ -1,6 +1,6 @@
 [package]
 name = "deck-desktop"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Deck as a desktop app: the same daemon, projects and agents, in a window"
 

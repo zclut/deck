@@ -225,7 +225,8 @@ mod tests {
         let start = || {
             crate::start(&b, "t".into(), 24, 80).unwrap();
             wait("vim opens", &|| !swaps().is_empty());
-            std::thread::sleep(Duration::from_millis(500));
+            // What is typed while it starts is lost, and it may be slow.
+            std::thread::sleep(Duration::from_millis(1500));
         };
 
         start();
