@@ -298,12 +298,36 @@ fn synced(mut projects: Vec<Project>) -> (Vec<Project>, VecDeque<Gaps>) {
     (projects, gaps)
 }
 
+/// Save the worktrees `synced` found that were made outside deck: until they
+/// are in the state nothing can be opened or closed in them. They start
+/// without consoles. `synced` took a while, so the state is read again.
+fn adopt(config_dir: &std::path::Path, found: &mut [Project]) -> Res<()> {
+    let state::Loaded::Ok(mut saved, active) = state::load(config_dir) else { return Ok(()) };
+    let mut added = false;
+    for f in found.iter_mut().flat_map(|p| &mut p.folders) {
+        // The same repository may be in several projects.
+        for mine in saved.iter_mut().flat_map(|p| &mut p.folders).filter(|x| x.repo_path == f.repo_path) {
+            for w in &mut f.workspaces {
+                let new = matches!(w.kind, WorkspaceKind::Worktree { .. }) && !mine.workspaces.iter().any(|x| x.path == w.path);
+                // Deleted meanwhile: it must not come back.
+                if new && w.path.is_dir() {
+                    w.tabs.clear();
+                    mine.workspaces.push(w.clone());
+                    added = true;
+                }
+            }
+        }
+    }
+    if added { state::save(config_dir, &saved, active).map_err(err) } else { Ok(()) }
+}
+
 /// Projects → folders → workspaces → tabs, with each tab's live state.
 #[tauri::command]
 async fn tree(b: State<'_, Backend>) -> Res<Value> {
     let (projects, active) = b.load()?;
     // Out of the window's thread: git would freeze it.
-    let (projects, mut gaps) = tauri::async_runtime::spawn_blocking(move || synced(projects)).await.map_err(err)?;
+    let (mut projects, mut gaps) = tauri::async_runtime::spawn_blocking(move || synced(projects)).await.map_err(err)?;
+    adopt(&b.config_dir, &mut projects)?;
     let sessions = b.sessions.lock().unwrap().clone();
     let agents = b.agents.lock().unwrap().clone();
     let typed = b.typed.lock().unwrap().clone();
@@ -695,6 +719,44 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[0].path.as_str(), hits[0].line, hits[0].text.as_str()), ("src/a.rs", 12, "let x = a:b;"));
         assert_eq!((hits[1].path.as_str(), hits[1].line, hits[1].text.as_str()), ("b c.txt", 3, "hola: mundo"));
+    }
+
+    #[test]
+    fn worktrees_made_outside_are_saved_without_consoles() {
+        let d = std::env::temp_dir().join(format!("deck-adopt-{}", std::process::id()));
+        let (repo, wt, conf) = (d.join("r"), d.join("wt"), d.join("conf"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(id).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        let projects = state::bootstrap(&repo).unwrap();
+        state::save(&conf, &projects, 0).unwrap();
+        git(&["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+
+        let saved = || match state::load(&conf) {
+            state::Loaded::Ok(p, _) => p[0].folders[0].workspaces.clone(),
+            _ => panic!("no state"),
+        };
+        let (mut found, _) = synced(projects.clone());
+        adopt(&conf, &mut found).unwrap();
+        let ws = saved();
+        assert_eq!((ws.len(), ws[1].branch(), ws[1].tabs.len()), (2, "side", 0));
+        assert_eq!(ws[0].tabs.len(), 1, "the others keep theirs");
+        assert!(found[0].folders[0].workspaces[1].tabs.is_empty());
+        // Once only.
+        adopt(&conf, &mut found).unwrap();
+        assert_eq!(saved().len(), 2);
+
+        // Deleted while it was being read: it doesn't come back.
+        state::save(&conf, &projects, 0).unwrap();
+        let (mut found, _) = synced(projects);
+        git(&["worktree", "remove", wt.to_str().unwrap()]);
+        adopt(&conf, &mut found).unwrap();
+        assert_eq!(saved().len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
